@@ -17,6 +17,26 @@ Chức năng: Volt, điện trở, tụ điện, diode, điện cảm, BJT/FET/J
 - Chỉnh màu số đo, đơn vị, chú thích, thông số phụ, nền và chữ tiêu đề; một lần chỉnh áp dụng cho mọi chế độ.
 - Scope: khung sóng lớn, AUTO V/div mịn, dịch sóng POS, chữ nhỏ trong khung.
 
+## Ảnh minh họa (mạch tự ủi, hàn dây jump mặt trên)
+
+Ảnh chụp từ mạch thật tự làm, không phải PCB in. Ảnh nằm trong `hardware/images/photos/`.
+
+| Ảnh | Nội dung |
+|---|---|
+| ![](hardware/images/photos/anh_01.jpg) | Chọn bộ giao diện "Sáng ngoài nắng" (Daylight) trong Setting |
+| ![](hardware/images/photos/anh_02.jpg) | Chọn bộ giao diện "Trắng xanh biển" (White blue) |
+| ![](hardware/images/photos/anh_03.jpg) | Đo điện trở, 1.02 kΩ (tiếng Việt) |
+| ![](hardware/images/photos/anh_04.jpg) | Đo điện trở, 1.02 kΩ (tiếng Anh) |
+| ![](hardware/images/photos/anh_05.jpg) | Thông mạch (Continuity) |
+| ![](hardware/images/photos/anh_06.jpg) | Chế độ tụ/diode: báo SHORT khi chập |
+| ![](hardware/images/photos/anh_07.jpg) | Đo điện cảm, 999.5 uH |
+| ![](hardware/images/photos/anh_08.jpg) | Nhận dạng N-MOSFET, hiển thị chân G, D, S |
+| ![](hardware/images/photos/anh_09.jpg) | Nhận dạng NPN, hFE 296 |
+| ![](hardware/images/photos/anh_10.jpg) | N-MOSFET (ký hiệu và thông số Vth) |
+| ![](hardware/images/photos/anh_11.jpg) | Mặt sau mạch: cọc que đo, relay, module sạc, còi |
+| ![](hardware/images/photos/anh_12.jpg) | Mạch tự ủi nhìn từ mặt trên, nối dây jump, rời khỏi màn hình GC9A01 |
+| ![](hardware/images/photos/anh_13.jpg) | Mặt kia của mạch tự ủi, hàn dây jump và hàng chân |
+
 ## Phần cứng (`hardware/`)
 
 | Tệp | Nội dung |
