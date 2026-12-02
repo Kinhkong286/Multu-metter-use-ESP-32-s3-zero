@@ -107,6 +107,9 @@ def pad_str(pd, part):
     ang = int(part["rot"]) % 360
     at = "(at %s %s%s)" % (f(lx), f(ly), (" %d" % ang) if ang else "")
     net = ('\n\t\t\t(net "%s")' % pd["net"]) if pd["net"] else ""
+    if pd.get("npth"):
+        return ('\t\t(pad "" np_thru_hole circle\n\t\t\t%s\n\t\t\t(size %s %s)\n\t\t\t(drill %s)\n\t\t\t(layers "*.Cu" "*.Mask")\n\t\t\t(uuid "%s")\n\t\t)'
+                % (at, f(w), f(h), f(pd["drill"]), U()))
     if pd["drill"]:
         shape = "circle" if pd["shape"] == "circle" else ("rect" if pd["shape"] == "rect" else "roundrect")
         return ('\t\t(pad "%s" thru_hole %s\n\t\t\t%s\n\t\t\t(size %s %s)\n\t\t\t(drill %s)\n\t\t\t(layers "*.Cu" "*.Mask")\n\t\t\t(remove_unused_layers no)%s\n\t\t\t(uuid "%s")\n\t\t)'
@@ -140,7 +143,7 @@ def footprint(part, pads, silk=None):
     ys0 = min(y - h / 2 for x, y, w, h in lp) - 0.12
     ys1 = max(y + h / 2 for x, y, w, h in lp) + 0.12
     cy = side + ".CrtYd"
-    if part["kind"] != "WIRE":   # pad day roi nam sat nhau tren cung: khong ve courtyard
+    if part["kind"] not in ("WIRE", "HOLE15", "PAD15"):   # pad day roi nam sat nhau: khong ve courtyard
         s += ('\t\t(fp_rect\n\t\t\t(start %s %s)\n\t\t\t(end %s %s)\n\t\t\t(stroke\n\t\t\t\t(width 0.05)\n\t\t\t\t(type solid)\n\t\t\t)\n\t\t\t(fill no)\n\t\t\t(layer "%s")\n\t\t\t(uuid "%s")\n\t\t)\n'
               % (f(xs0), f(ys0), f(xs1), f(ys1), cy, U()))
     if silk:
@@ -164,8 +167,16 @@ def gr_text(txt, x, y, size=0.9, layer="F.SilkS", ang=0, mirror=False, th=0.15):
 def write(path, parts, tracks, vias, labels=True):
     pads_all = core.build_pads(parts)
     out = HEADER
-    out += ('\t(gr_circle\n\t\t(center %s %s)\n\t\t(end %s %s)\n\t\t(stroke\n\t\t\t(width 0.1)\n\t\t\t(type default)\n\t\t)\n\t\t(fill no)\n\t\t(layer "Edge.Cuts")\n\t\t(uuid "%s")\n\t)\n'
-            % (f(D.CX), f(D.CY), f(D.CX + D.R_BOARD), f(D.CY), U()))
+    stroke = '(stroke\n\t\t\t(width 0.1)\n\t\t\t(type default)\n\t\t)'
+    for sg in D.outline_segments():
+        if sg[0] == "line":
+            (x1, y1), (x2, y2) = sg[1], sg[2]
+            out += ('\t(gr_line\n\t\t(start %s %s)\n\t\t(end %s %s)\n\t\t%s\n\t\t(layer "Edge.Cuts")\n\t\t(uuid "%s")\n\t)\n'
+                    % (f(D.CX + x1), f(D.CY + y1), f(D.CX + x2), f(D.CY + y2), stroke, U()))
+        else:
+            (x1, y1), (xm, ym), (x2, y2) = sg[1], sg[2], sg[3]
+            out += ('\t(gr_arc\n\t\t(start %s %s)\n\t\t(mid %s %s)\n\t\t(end %s %s)\n\t\t%s\n\t\t(layer "Edge.Cuts")\n\t\t(uuid "%s")\n\t)\n'
+                    % (f(D.CX + x1), f(D.CY + y1), f(D.CX + xm), f(D.CY + ym), f(D.CX + x2), f(D.CY + y2), stroke, U()))
     for p in parts:
         ps = [q for q in pads_all if q["ref"] == p["ref"]]
         silk = []
@@ -182,7 +193,8 @@ def write(path, parts, tracks, vias, labels=True):
         for t in SILK_TEXT:
             txt, x, y, ang = t[:4]
             size = t[4] if len(t) > 4 else 0.9
-            out += gr_text(txt, x, y, size, "F.SilkS", ang)
+            layer = t[5] if len(t) > 5 else "F.SilkS"
+            out += gr_text(txt, x, y, size, layer, ang, mirror=(layer == "B.SilkS"), th=0.15 if size < 1.0 else 0.18)
     out += ")\n"
     open(path, "w", encoding="utf-8").write(out)
 

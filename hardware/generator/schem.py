@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """Sinh so do nguyen ly tu chinh netlist (layout.py) - kiem tra khop tung linh kien."""
 import json
 import design as D, layout as L, core
@@ -166,7 +166,7 @@ def drv(c, x0, gp, rb, tr, rl, dref, coil_ref, drv_net, load_label=None):
 def block_drive():
     c = Canvas(980, 330, "Relay va coi")
     c.text(12, 22, "Transistor S8050 đóng cắt cuộn hút 5 V; diode 1N4007W xả ngược dập xung cảm ứng.", 12, "start", "dim")
-    cols = [(70, "GP10", "R5", "TR1", "D1", "K1", "K1_DRV"), (350, "GP16", "R6", "TR2", "D2", "K2", "K2_DRV")]
+    cols = [(70, "GP10", "R5", "Q1", "D1", "K1", "K1_DRV"), (350, "GP16", "R6", "Q2", "D2", "K2", "K2_DRV")]
     for x0, gp, rb, tr, d, k, drvn in cols:
         cc = drv(c, x0, gp, rb, tr, None, d, k, drvn)
         cx = x0 + 130
@@ -179,8 +179,8 @@ def block_drive():
     x0 = 630
     flag(c, x0, 200, "GP17", "left", "GP17", 16)
     R(c, "R7", x0, 200, "GP17", "B3"); hline(c, x0 + 60, x0 + 90, 200, "B3")
-    b, cc, e = npn(c, x0 + 90, 200, "TR3", "S8050")
-    assert nets_of("TR3") == {"1": "B3", "2": "GND", "3": "BUZ_COL"}
+    b, cc, e = npn(c, x0 + 90, 200, "Q3", "S8050")
+    assert nets_of("Q3") == {"1": "B3", "2": "GND", "3": "BUZ_COL"}
     flag(c, e[0], e[1], "GND", "down", "GND", 10)
     cx = x0 + 130
     flag(c, cx, 60, "+5V", "up", "+5V (J3)", 12)
@@ -190,7 +190,7 @@ def block_drive():
     DI(c, "D3", cx + 95, 124, "BUZ_COL", "+5V", True, True)
     c.line([(cx, 124), (cx + 95, 124)], "wire", "BUZ_COL"); c.dot(cx, 124, "BUZ_COL")
     c.line([(cx, 60), (cx + 95, 60), (cx + 95, 64)], "wire", "+5V")
-    c.text(12, 322, "K1: chân 1 = +5V, chân 12 = cực C của TR1 · K2: chân 1 = +5V, chân 12 = cực C của TR2 · GP10/GP16 mức cao = relay hút · GP17 = PWM 2.7 kHz cho còi (2 chân)", 10, "start", "dim")
+    c.text(12, 322, "K1: chân 1 = +5V, chân 12 = cực C của Q1 · K2: chân 1 = +5V, chân 12 = cực C của Q2 · GP10/GP16 mức cao = relay hút · GP17 = PWM 2.7 kHz cho còi (2 chân)", 10, "start", "dim")
     return c
 # ------------------------------------------------------------------ 5. VBAT + Jog
 def block_misc():
@@ -213,9 +213,8 @@ def block_misc():
         hline(c, 645, 730, y, net)
         c.circle(730, y, 3, "sym", True); c.line([(730, y), (762, y - 14)], "sym", None, 2.2); c.circle(766, y, 3, "sym", False)
         hline(c, 766, 830, y, "GND"); c.text(834, y + 4, "GND", 11, "start", "net", True, "GND")
-    c.text(560, 262, "D6 BAT54C (SOT-23): chân 1 (anode) = K module sạc (W13), chân 2 (anode) = GP18 (W10),", 11, "start", "dim")
-    c.text(560, 280, "chân 3 (cathode chung) = JOG_X. Nhấn Jog: GP18 xuống thấp và K xuống GND -> module sạc bật nguồn.", 11, "start", "dim")
-    c.text(560, 298, "K hở mạch khoảng 1.6 V (đo thực tế); diode chặn áp K không chảy vào GP18.", 11, "start", "dim")
+    for n, s in enumerate(["D6 BAT54C: chân 1 = K module sạc (pad K),", "chân 2 = GP18 (pad 18), chân 3 = JOG_X.", "Nhấn Jog: GP18 xuống thấp và K xuống GND", "-> module sạc bật nguồn. K hở mạch khoảng 1.6 V."]):
+        c.text(560, 258 + n * 18, s, 11, "start", "dim")
     return c
 
 # ------------------------------------------------------------------ 6. ESP32 va module ngoai
@@ -243,44 +242,43 @@ def block_esp():
         hline(c, 600, 640, y, net)
         c.text(644, y + 4, net, 12, "start", "net", True, net)
         c.text(780, y + 4, FUNC.get(net, ""), 10, "start", "dim")
-    c.text(12, 22, "Các chân còn lại của module (GP14-18, 38-42, 45) không nằm trong 2 hàng 1×9: hàn dây tới pad W1…W16 (xem khối 7).", 11, "start", "dim")
+    c.text(12, 22, "Các chân còn lại của module (GP14-18, 38-42, 45) không nằm trong 2 hàng 1×9: hàn dây tới 14 pad có nhãn số chân ESP (xem khối 7).", 11, "start", "dim")
     return c
 
 # ------------------------------------------------------------------ 7. Pad han day roi: man hinh, MAX6675, chan khac cua module
 def block_wires():
-    from layout import WIRE_LIST, silk_char
+    from layout import WIRE_LIST, LCD_PINS
     nl = NL
-    c = Canvas(980, 520, "Pad hàn dây rời")
-    def row(x0, y, i, dest, longdest=False):
-        net, lab = WIRE_LIST[i]
-        assert nl["W%d" % (i + 1)]["nets"]["1"] == net
-        src = {"GP14": "GP14", "GP15": "GP15", "GP16": "GP16", "GP17": "GP17", "GP18": "GP18", "GP38": "GP38", "GP39": "GP39",
-               "GP40": "GP40", "GP41": "GP41", "GP42": "GP42", "GP45": "GP45"}.get(net, "")
+    c = Canvas(980, 640, "Pad hàn dây rời")
+    def row(x0, y, net, label, dest, bold=True):
         c.text(x0 + 74, y + 4, net, 12, "end", "net", True, net)
         hline(c, x0 + 80, x0 + 148, y, net)
         c.circle(x0 + 154, y, 6, "sym", False, net)
-        c.text(x0 + 168, y + 4, "W%d (%s)" % (i + 1, silk_char(i + 1)), 12, "start", "text", True)
+        c.text(x0 + 168, y + 4, label, 12, "start", "text", bold)
         hline(c, x0 + 226, x0 + 256, y, net)
         c.text(x0 + 262, y + 4, dest, 12, "start", "text", False)
-    c.text(12, 22, "Trên PCB: 16 pad lỗ xếp thành cung ở mép dưới (chữ lụa 1…9, A…G). Dây từ module / màn hình luồn qua lỗ rồi hàn.", 11, "start", "dim")
-    c.text(12, 50, "Màn hình GC9A01 (7 chân, không dùng BLK)", 12, "start", "text", True)
-    lcd = ["VCC", "GND", "SCL", "SDA", "RES", "DC", "CS"]
-    for k in range(7):
-        row(12, 78 + k * 28, k, "LCD " + lcd[k])
+    c.text(12, 22, "PCB ôm theo màn hình: header màn hình ở đuôi, 14 pad hàn dây ngay trên header, lỗ Ø1.5 dưới đầu module để luồn dây.", 11, "start", "dim")
+    c.text(12, 50, "Header màn hình LCD1 (7 lỗ 2.54 mm, hàn thẳng vào màn hình)", 12, "start", "text", True)
+    for k, (nm, net) in enumerate(LCD_PINS):
+        assert nl["LCD1"]["nets"][str(k + 1)] == net
+        row(12, 78 + k * 26, net, "LCD1.%d" % (k + 1), nm + ("  (ô vuông)" if k == 0 else ""))
     c.text(500, 50, "Module MAX6675 (5 chân)", 12, "start", "text", True)
-    mx = ["VCC", "GND", "CS"]
-    for k in range(3):
-        row(500, 78 + k * 28, 13 + k, "MAX6675 " + mx[k])
-    c.text(500, 78 + 3 * 28 + 4, "SCK: hàn chung dây vào W11 (GP38)", 12, "start", "text", False)
-    c.text(500, 78 + 4 * 28 + 4, "SO: hàn chung dây vào W12 (GP39)", 12, "start", "text", False)
-    c.text(12, 292, "Chân khác của module ESP32-S3-Zero hàn dây vào PCB", 12, "start", "text", True)
-    others = ["-> TR2 (R6) kích relay K2, khối 4", "-> TR3 (R7) kích còi, khối 4", "-> D6.2 / phím Jog SW1, khối 5", "-> R21 22k Que 1, khối 3",
-              "-> R22 22k Que 2, khối 3", "chân K module sạc -> D6.1, khối 5"]
-    for k in range(6):
-        row(12, 320 + k * 28, 7 + k, others[k])
-    c.text(12, 500, "GP14, GP15, GP16 là pad cạnh dưới của module (mặt trên); GP17, 18, 38-42, 45 là pad mặt đáy. SCK và SO của MAX6675 hàn chung vào W11 và W12.", 11, "start", "dim")
+    mx = [("+3V3", "pad 3V3", "MAX6675 VCC"), ("GND", "pad GND", "MAX6675 GND"), ("GP45", "pad 45", "MAX6675 CS"),
+          ("GP38", "pad 38", "MAX6675 SCK (chung dây GP38)"), ("GP39", "pad 39", "MAX6675 SO (chung dây GP39)")]
+    for k, (net, lab, dest) in enumerate(mx):
+        row(500, 78 + k * 26, net, lab, dest, False)
+    c.text(12, 290, "Pad hàn dây của module ESP32-S3-Zero (chữ lụa = số chân ESP)", 12, "start", "text", True)
+    dest = {"16": "GP16 -> Q2 (R6) kích relay K2", "17": "GP17 -> Q3 (R7) kích còi", "18": "GP18 -> D6.2 và phím Jog",
+            "38": "GP38 -> R21 22k Que 1", "39": "GP39 -> R22 22k Que 2", "45": "GP45 (CS MAX6675)", "K": "chân K module sạc -> D6.1",
+            "3V3": "nguồn 3.3 V (cấp MAX6675)", "GND": "mass (MAX6675)", "14": "GP14 -> màn hình SCL", "15": "GP15 -> màn hình SDA",
+            "40": "GP40 -> màn hình DC", "41": "GP41 -> màn hình CS", "42": "GP42 -> màn hình RST"}
+    for i, (net, lab) in enumerate(WIRE_LIST):
+        assert nl["W%d" % (i + 1)]["nets"]["1"] == net
+        col, rr = i // 7, i % 7
+        row(12 + col * 488, 318 + rr * 26, net, "pad %s" % lab, dest[lab], False)
+    c.text(12, 530, "Pad 14, 15, 16 hàn ở mặt trên module; pad 17, 18, 38-42, 45 hàn ở mặt đáy module. Luồn dây qua lỗ Ø1.5 (ghi DAY) rồi hàn vào pad.", 11, "start", "dim")
+    c.text(12, 550, "J5 (pad Ø1.5): hàn dây 5V từ mạch boost. J1 (B+), J2 (B-): hàn dây pin. P1-P3: cọc que đo. J3, J4 (S+, S-): còi.", 11, "start", "dim")
     return c
-
 SCHEMATIC = [
     ("volt", "1. Ngõ vào Volt / Scope ±50 V và mốc Vref", block_volt),
     ("lc", "2. Mạch dao động đo điện cảm (U1B + K2)", block_lc_final),

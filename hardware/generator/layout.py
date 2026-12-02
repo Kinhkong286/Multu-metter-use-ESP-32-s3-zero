@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Danh sach linh kien + ket noi theo code .ino v6.1 va vi tri.
-Mat sau (F.Cu): ESP32-S3-Zero, relay K1/K2, jog, cac chan day.  Mat man hinh (B.Cu): linh kien dan SMD (tu dat SA)."""
+PCB om theo man hinh GC9A01: tron Ø38 + duoi rong 23 mm (dai tong 45.5 mm).
+Mat sau (F.Cu): ESP32-S3-Zero, relay K1/K2, jog, cac pad day.  Mat man hinh (B.Cu): linh kien dan SMD (tu dat SA)."""
 import math, random, json, os
 import design as D
 
@@ -9,29 +10,40 @@ NETS_ESP = {
     "R_TX": "JOG_DN", "R_RX": "GP44", "R_GP13": "GP13", "R_GP12": "GP12", "R_GP11": "GP11", "R_GP10": "GP10", "R_GP9": "LC_OUT", "R_GP8": "VBAT_ADC", "R_GP7": "GP7",
 }
 
-WIRE_R, WIRE_PITCH = 17.8, 2.0
-WIRE_LIST = [("+3V3", "LCD VCC"), ("GND", "LCD GND"), ("GP14", "LCD SCL"), ("GP15", "LCD SDA"), ("GP42", "LCD RES"), ("GP40", "LCD DC"), ("GP41", "LCD CS"),
-             ("GP16", "GP16 K2"), ("GP17", "GP17 COI"), ("GP18", "GP18 JOG"), ("GP38", "GP38 22k Q1"), ("GP39", "GP39 22k Q2"), ("K_WAKE", "K SAC"),
-             ("+3V3", "MAX VCC"), ("GND", "MAX GND"), ("GP45", "MAX CS")]
-# MAX6675 SCK -> hàn chung vào W11 (GP38), SO -> hàn chung vào W12 (GP39): không có pad riêng
+# header man hinh GC9A01 (7 chan) - thu tu chan 1..7 theo module: VCC GND SCL SDA DC CS RST
+LCD_PINS = [("VCC", "+3V3"), ("GND", "GND"), ("SCL", "GP14"), ("SDA", "GP15"), ("DC", "GP40"), ("CS", "GP41"), ("RST", "GP42")]
+LCD_POS = (0.0, 24.0)           # tam hang chan header (tren duoi 45.5 mm, cach mep duoi 2.5 mm)
 
-def silk_char(n):  # W1..W9 -> 1..9 ; W10..W16 -> A..G
-    return str(n) if n <= 9 else chr(ord("A") + n - 10)
+# 14 pad han day (xuyen lo Ø1.2/0.7), 2 hang x 7, buoc 2.54 mm, nam thang tren hang chan header man hinh
+WIRE_PITCH = 2.54
+WIRE_ROWS_Y = (17.6, 20.6)
+WIRE_LIST = [("GP16", "16"), ("GP17", "17"), ("GP18", "18"), ("GP38", "38"), ("GP39", "39"), ("GP45", "45"), ("K_WAKE", "K"),
+             ("+3V3", "3V3"), ("GND", "GND"), ("GP14", "14"), ("GP15", "15"), ("GP40", "40"), ("GP41", "41"), ("GP42", "42")]
+HOLE_POS = (0.0, 7.9)           # lo xo day Ø1.5 (ngay duoi dau module ESP)
+
+def silk_char(n):
+    return str(n)
+
+def wire_xy(i):
+    col = i % 7
+    return (-7.62 + WIRE_PITCH * col, WIRE_ROWS_Y[i // 7])
 
 def fixed(P):
     # ---- mat sau (F.Cu)
     P("U2", "ESP32-S3-Zero", "ESP", "F", 0, 0, 0, NETS_ESP, "Waveshare ESP32-S3-Zero, 2 hang x9 chan, cach nhau 15.24 mm")
-    P("K1", "NA5W-K 5V", "RELAY", "F", 0, 10.8, 0,
+    P("K1", "NA5W-K 5V", "RELAY", "F", 0, 12.6, 0,
       {"1": "+5V", "12": "K1_DRV", "4": "P1", "3": "VIN_ATT", "5": "T1", "9": "P2", "10": "GND", "8": "T2"}, "Relay K1 (R/C/Diode - nga vao Volt)")
     P("K2", "NA5W-K 5V", "RELAY", "F", -13.2, 0.5, 90,
       {"1": "+5V", "12": "K2_DRV", "4": "P1", "5": "LC_L1", "9": "P2", "8": "VREF"}, "Relay K2 (do cuon cam L)")
     P("SW1", "JOG 3 huong", "JOG", "F", 11.8, 2.3, 90,
       {"UP": "JOG_UP", "CENTER": "JOG_X", "DOWN": "JOG_DN", "GND_L": "GND", "GND_R": "GND"}, "Jog switch: UP=GP2, DOWN=GP43, nhan=GP18 qua D6 (BAT54C), dong thoi keo K cua module sac")
-    # cac chan day (pitch 1.27)
-    # 16 pad xuyen lo (lo 0.7, pad 1.2) xep thanh 1 cung sat mep duoi, buoc 2.0 mm: W1-7 man hinh, W8-13 GP16..K, W14-16 MAX6675 (VCC, GND, CS)
+    # header man hinh GC9A01 + lo xo day
+    P("LCD1", "GC9A01 7 chan", "HDR7", "F", LCD_POS[0], LCD_POS[1], 0, {str(i + 1): n for i, (_, n) in enumerate(LCD_PINS)}, "Header 2.54 man hinh GC9A01: VCC GND SCL SDA DC CS RST")
+    P("H1", "Lo xo day 1.5", "HOLE15", "F", HOLE_POS[0], HOLE_POS[1], 0, {}, "Lo Ø1.5 de xo day tu chan module ESP len pad mat truoc")
+    # pad han day (ten theo so chan ESP)
     for i, (n, lab) in enumerate(WIRE_LIST):
-        th = (i - (len(WIRE_LIST) - 1) / 2) * WIRE_PITCH / WIRE_R
-        P("W%d" % (i + 1), lab, "WIRE", "F", WIRE_R * math.sin(th), WIRE_R * math.cos(th), 0, {"1": n}, "Chan han day roi")
+        x, y = wire_xy(i)
+        P("W%d" % (i + 1), lab, "WIRE", "F", x, y, 0, {"1": n}, "Pad han day")
     P("P1", "QUE 1 (DO)", "PAD_TH", "F", -10.0, -13.99, 0, {"1": "P1"}, "Chan que do 1")
     P("P2", "QUE 2 (DEN)", "PAD_TH", "F", -12.6, -11.71, 0, {"1": "P2"}, "Chan que do 2")
     P("P3", "QUE 3 (BJT)", "PAD_TH", "F", -14.7, -8.93, 0, {"1": "P3"}, "Chan que do 3 / de BJT")
@@ -39,6 +51,7 @@ def fixed(P):
     P("J2", "BAT -", "PAD_TH", "F", 12.6, -11.71, 0, {"1": "GND"}, "Pin Li-ion -")
     P("J3", "BUZ +", "PAD_TH", "F", 14.7, -8.93, 0, {"1": "+5V"}, "Coi/loa +5V")
     P("J4", "BUZ -", "PAD_TH", "F", 16.1, -6.0, 0, {"1": "BUZ_COL"}, "Coi/loa cuc C")
+    P("J5", "5V boost", "PAD15", "F", -16.0, -7.0, 0, {"1": "+5V"}, "Pad 1.5 mm: hàn dây 5V từ mạch boost")
 
 # linh kien SMD mat man hinh: (ref, value, kind, {pad: net})
 SMD = [
@@ -76,9 +89,9 @@ SMD = [
     ("D3", "1N4007W", "SOD123", {"1": "+5V", "2": "BUZ_COL"}),
     ("D4", "1N4148W", "SOD123", {"1": "VIN", "2": "GND"}),
     ("D5", "1N4148W", "SOD123", {"1": "+3V3", "2": "VIN"}),
-    ("TR1", "S8050", "SOT23", {"1": "B1", "2": "GND", "3": "K1_DRV"}),
-    ("TR2", "S8050", "SOT23", {"1": "B2", "2": "GND", "3": "K2_DRV"}),
-    ("TR3", "S8050", "SOT23", {"1": "B3", "2": "GND", "3": "BUZ_COL"}),
+    ("Q1", "S8050", "SOT23", {"1": "B1", "2": "GND", "3": "K1_DRV"}),
+    ("Q2", "S8050", "SOT23", {"1": "B2", "2": "GND", "3": "K2_DRV"}),
+    ("Q3", "S8050", "SOT23", {"1": "B3", "2": "GND", "3": "BUZ_COL"}),
     ("D6", "BAT54C", "SOT23", {"1": "K_WAKE", "2": "GP18", "3": "JOG_X"}),
     ("U1", "MC33202", "SOIC8", {"1": "SCOPE", "2": "SCOPE", "3": "VIN", "4": "GND", "5": "LC_L1", "6": "LC_FB", "7": "LC_OUT", "8": "+3V3"}),
 ]
@@ -90,4 +103,3 @@ def place(P):
     for i, (ref, val, kind, nets) in enumerate(SMD):
         x, y, r = pos.get(ref, [0.0, 0.0, 0])
         P(ref, val, kind, "B", x, y, r, nets)
-

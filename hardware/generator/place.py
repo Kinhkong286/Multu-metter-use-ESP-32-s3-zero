@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """Dat linh kien SMD mat man hinh bang simulated annealing (HPWL + chong chong lan)."""
 import math, random, json, os, sys
 import design as D, layout as L, core
@@ -22,12 +22,12 @@ byref = {m["ref"]: m for m in mov}
 
 def rand_pos():
     while True:
-        x, y = random.uniform(-17, 17), random.uniform(-17, 17)
-        if math.hypot(x, y) < 17:
+        x, y = random.uniform(-17, 17), random.uniform(-17, 24)
+        if float(D.sd_board(x, y)) > 2.5:
             return x, y
 
 # vi tri ban dau: luoi deu
-cells = [(x, y) for y in [v * 3.6 for v in range(-5, 6)] for x in [u * 4.4 for u in range(-4, 5)] if math.hypot(x, y) < 15.5]
+cells = [(x, y) for y in [v * 3.6 for v in range(-5, 8)] for x in [u * 4.4 for u in range(-4, 5)] if float(D.sd_board(x, y)) > 3.0]
 random.shuffle(cells)
 for m, c in zip(mov, cells):
     m["x"], m["y"] = c; m["rot"] = random.choice([0, 90])
@@ -42,10 +42,15 @@ def boxes_of(m):
 def total_box(bs):
     return (min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs))
 
+import labels as LB
 cache = {}
+labelbox = {}
 def update(m):
     bs, ps = boxes_of(m)
-    cache[m["ref"]] = (bs, ps, total_box(bs))
+    tb = total_box(bs)
+    lb = LB.label_box_below(m["ref"], tb)       # cho de san nhan silk ngay duoi linh kien
+    labelbox[m["ref"]] = lb
+    cache[m["ref"]] = (bs, ps, (min(tb[0], lb[0]), min(tb[1], lb[1]), max(tb[2], lb[2]), max(tb[3], lb[3])))
 for m in mov: update(m)
 
 def pair_pen(m, o):
@@ -65,9 +70,25 @@ def fixed_pen(m):
             d = core.dist_pt_pad(tx, ty, p)
             if d < tr:
                 pen += (tr - d) * 2.0 + 0.2
-        r = math.hypot(p["x"], p["y"]) + max(p["w"], p["h"]) / 2
-        if r > D.R_BOARD - 0.8:
-            pen += (r - (D.R_BOARD - 0.8)) * 3.0 + 0.3
+        d = float(D.sd_board(p["x"], p["y"])) - max(p["w"], p["h"]) / 2
+        if d < 0.8:
+            pen += (0.8 - d) * 3.0 + 0.3
+    pb0 = total_box(bs)                               # courtyard = hop bao tat ca pad: khong cho pad xuyen lo nam trong
+    for (tx, ty, tr) in th_boxes:
+        qx = min(max(tx, pb0[0]), pb0[2]); qy = min(max(ty, pb0[1]), pb0[3])
+        dd = math.hypot(tx - qx, ty - qy)
+        if dd < tr - 0.45 + 0.3:
+            pen += (tr - 0.15 - dd) * 2.0 + 0.2
+    lb = labelbox[m["ref"]]
+    for (cx, cy) in ((lb[0], lb[1]), (lb[2], lb[1]), (lb[0], lb[3]), (lb[2], lb[3])):
+        d = float(D.sd_board(cx, cy))
+        if d < 0.5:
+            pen += (0.5 - d) * 3.0 + 0.3
+    for (tx, ty, tr) in th_boxes:                     # nhan khong de len pad xuyen lo
+        qx = min(max(tx, lb[0]), lb[2]); qy = min(max(ty, lb[1]), lb[3])
+        dd = math.hypot(tx - qx, ty - qy)
+        if dd < tr - 0.2:
+            pen += (tr - 0.2 - dd) * 2.0 + 0.2
     return pen
 
 def overlap_pen(m):
@@ -144,3 +165,7 @@ json.dump(pos, open(os.path.join(HERE, "smd_pos.json"), "w"), indent=0)
 
 
 
+
+for m in mov:
+    pp = overlap_pen(m)
+    if pp > 0.01: print('OVL', m['ref'], round(pp, 2), round(fixed_pen(m), 2), [o['ref'] for o in mov if o is not m and pair_pen(m, o) > 0.01])

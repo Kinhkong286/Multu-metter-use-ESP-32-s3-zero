@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 import sys, zipfile
 from xml.sax.saxutils import escape as X
 from PIL import Image
@@ -68,10 +68,10 @@ para("Theo firmware VOM_ESP32S3_v5_7.ino (v6.1). Sơ đồ và PCB được sinh
 h1("1. Tổng quan")
 para("Thiết bị gồm: đồng hồ vạn năng (Volt, Ω, C, diode, L, BJT/FET/JFET, nhiệt độ MAX6675) và dao động ký mini hiển thị trên màn hình tròn GC9A01. "
      "Mạch dùng module ESP32-S3-Zero, 3 que đo, 2 relay DPDT (K1, K2), op-amp kép MC33202 và jog 3 hướng.")
-bullet("PCB tròn Ø38 mm, 2 lớp, nằm trọn trong viền module màn hình; linh kiện SMD ở mặt màn hình, ESP32/relay/jog ở mặt sau.")
+bullet("PCB 2 lớp ôm theo module màn hình (tròn Ø38 mm + đuôi rộng 23 mm, dài 45.5 mm), màn hình hàn thẳng vào header 7 lỗ 2.54 mm ở đuôi; linh kiện SMD ở mặt màn hình, ESP32/relay/jog ở mặt sau.")
 bullet("Dải đo Volt/Scope: chia áp 940k/26.7k (K ≈ 36.2), dịch mốc về Vref 1.65 V, đệm bằng U1A rồi vào ADC GP1.")
 bullet("Đo L: U1B là mạch dao động, đếm tần số bằng PCNT trên GP9, tụ chuẩn C3 = 100 nF.")
-bullet("Màn hình GC9A01 và module MAX6675 nối bằng dây rời vào các pad ghi nhãn trên PCB.")
+bullet("Màn hình GC9A01 hàn thẳng vào header 7 lỗ ở đuôi PCB; module MAX6675 và các chân dưới đáy module ESP nối bằng dây vào pad ghi nhãn.")
 
 h1("2. Sơ đồ nguyên lý")
 para("Sơ đồ chia thành 6 khối, dùng nhãn net (cùng tên net là cùng một nút). Bản HTML tương tác có thể bấm vào net để tô sáng.")
@@ -79,10 +79,10 @@ notes = {
     "volt": "Cầu chia 470k+470k+4.7k trên 22k về Vref; hai diode D4/D5 kẹp ngõ vào U1A; K1 ở trạng thái ngắt đưa Que 1 vào cầu chia.",
     "lc": "U1B dao động với R19/R20, C3/C4; K2 nối cuộn L giữa LC_L1 và Vref; ngõ ra LC_OUT vào GP9 để đếm xung.",
     "matrix": "Ba que đo qua R10/R8/R9 (10k) vào ADC GP3/4/5; mỗi que có dải 330Ω, 470k và (Que 1/2) 22k nối vào GPIO tương ứng.",
-    "drive": "TR1/TR2/TR3 (S8050) kích relay K1, K2 và còi, có diode D1-D3 xả ngược cuộn.",
+    "drive": "Q1/Q2/Q3 (S8050) kích relay K1, K2 và còi, có diode D1-D3 xả ngược cuộn.",
     "misc": "Đo pin Li-ion (100k/100k, lọc C2), Vref 1.65 V (R23/R24, C5), lọc nguồn C1.",
     "esp": "Nối chân module ESP32-S3-Zero, jog SW1 và các pad hàn dây rời.",
-    "wires": "16 pad hàn dây: W1-W7 màn hình GC9A01, W8-W12 các chân GP16/17/18/38/39 của module, W13 chân K của module sạc, W14-W16 MAX6675 (VCC, GND, CS). SCK và SO của MAX6675 hàn chung vào W11 (GP38) và W12 (GP39).",
+    "wires": "Header LCD1 7 lỗ cho màn hình GC9A01 và 14 pad hàn dây có nhãn số chân ESP (16 17 18 38 39 45 K / 3V3 GND 14 15 40 41 42). SCK và SO của MAX6675 hàn chung vào pad 38 và pad 39.",
 }
 for bid, title, cv in blocks:
     h2(title)
@@ -99,7 +99,7 @@ para("Khi chuyển chế độ, code ngắt cả hai relay trước, chờ rồi
 
 h1("5. Dây rời cần hàn")
 table(["Pad", "Chữ lụa", "Net", "Nối tới"], DD.WIRES, [900, 900, 1100, 6500])
-para("Pad lỗ Ø1.2 (lỗ 0.7) xếp thành cung ở mép dưới PCB, chữ lụa 1…9 rồi A…G theo thứ tự từ trái sang phải khi nhìn mặt sau. Luồn dây 30 AWG qua lỗ rồi hàn.", sz=18)
+para("Pad lỗ Ø1.2 (lỗ 0.7) xếp 2 hàng × 7 ngay trên header màn hình; chữ lụa ghi số chân ESP. Hàn dây 30 AWG vào chân module, luồn qua lỗ Ø1.5 (ghi DAY, ngay dưới đầu module) lên mặt trước PCB rồi hàn vào pad tương ứng.", sz=18)
 h2("Màn hình GC9A01 (7 chân)")
 table(["Chân module", "Nối tới"], DD.TFT_PINS, [3000, 6400])
 h2("Module MAX6675 (5 chân)")
@@ -108,7 +108,7 @@ table(["Chân module", "Nối tới"], DD.MAX_PINS, [3000, 6400])
 h1("6. Danh sách linh kiện (BOM)")
 rows = [(i, ", ".join(r["refs"]), r["value"], r["foot"], r["qty"], r["side"]) for i, r in enumerate(DD.bom_final(), 1)]
 table(["#", "Ký hiệu", "Giá trị", "Kiểu chân", "SL", "Vị trí"], rows, [450, 3000, 1500, 2000, 500, 1950])
-para("Cọc que đo P1-P3, cọc pin J1-J2, cọc còi J3-J4 và pad dây W1-W16 chỉ là pad đồng. Tụ 100 nF điện áp ≥ 16 V, tụ 10 µF loại X5R ≥ 6.3 V.", sz=18)
+para("Cọc que đo P1-P3, cọc pin J1-J2, cọc còi J3-J4 và pad dây W1-W14 chỉ là pad đồng. Tụ 100 nF điện áp ≥ 16 V, tụ 10 µF loại X5R ≥ 6.3 V.", sz=18)
 
 h1("7. PCB")
 image("out/r_top.png", 7.5, "Mặt sau (F.Cu): ESP32, relay, jog, cọc que đo")
@@ -116,7 +116,7 @@ image("out/r_bot.png", 7.5, "Mặt màn hình (B.Cu): linh kiện SMD")
 table(["Hạng mục", "Giá trị"], DD.PCB_SPECS, [3000, 6400])
 
 h1("8. Đặt gia công")
-bullet("Gửi thư mục hardware/gerber (đã nén thành VOM_ESP32S3_Round_gerber.zip). Chọn 2 lớp, 1.6 mm, hình tròn Ø38 mm.")
+bullet("Gửi thư mục hardware/gerber (đã nén thành VOM_ESP32S3_Round_gerber.zip). Chọn 2 lớp, 1.6 mm, hình dạng theo file Edge.Cuts (tròn Ø38 mm + đuôi rộng 23 mm, dài 45.5 mm), có 1 lỗ không mạ Ø1.5 mm.")
 bullet("Lắp ráp SMD (mặt màn hình): dùng BOM_JLCPCB.csv và CPL_JLCPCB.csv; cột mã LCSC cần điền theo kho của nhà gia công, và kiểm tra xoay chiều linh kiện trong bản xem trước của nhà gia công.")
 bullet("Linh kiện xuyên lỗ và bề mặt sau (relay K1/K2, ổ cắm ESP32, jog, pad que đo) hàn tay.")
 bullet("Các linh kiện ở mặt màn hình cần khoảng hở (đệm chân) so với module màn hình.")

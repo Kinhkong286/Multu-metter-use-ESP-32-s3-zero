@@ -10,7 +10,7 @@ CLR = 0.15
 VIA_D, VIA_DR = 0.6, 0.3
 EDGE = 0.3           # dong - mep mach
 MARG = 0.05
-OFF = D.R_BOARD + 1.0
+OFF = D.TAIL_Y + 1.5
 N = int(round(2 * OFF / G)) + 1
 
 D_T_PAD = CLR + TRACK / 2 + MARG
@@ -55,9 +55,9 @@ def rast_seg(x1, y1, x2, y2, d):
 
 # ---- ban do co dinh (mep mach)
 _ii, _jj = np.meshgrid(np.arange(N), np.arange(N), indexing="ij")
-_r = np.hypot(_ii * G - OFF, _jj * G - OFF)
-EDGE_T = _r > D.R_BOARD - EDGE - TRACK / 2 - MARG
-EDGE_V = _r > D.R_BOARD - EDGE - VIA_D / 2 - MARG
+_sd = D.sd_board(_ii * G - OFF, _jj * G - OFF)
+EDGE_T = _sd < EDGE + TRACK / 2 + MARG
+EDGE_V = _sd < EDGE + VIA_D / 2 + MARG
 
 class Router:
     def __init__(self, parts):

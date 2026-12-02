@@ -37,6 +37,6 @@ for s, d in [("out/VOM_ESP32S3_Round.kicad_pcb", ""), ("out/VOM_ESP32S3_Round.ki
 for p in glob.glob("out/sch/*.png"):
     shutil.copy(p, os.path.join(DEST, "images", "sodo_" + os.path.basename(p)))
 for p in ["design.py", "layout.py", "core.py", "place.py", "route.py", "main_route.py", "render.py", "write_pcb.py", "build.py",
-          "draw.py", "schem.py", "docs_data.py", "make_html.py", "make_docx.py", "package.py", "smd_pos.json"]:
+          "draw.py", "schem.py", "docs_data.py", "make_html.py", "make_docx.py", "package.py", "labels.py", "silk.py", "smd_pos.json"]:
     shutil.copy(p, os.path.join(DEST, "generator"))
 print("done")

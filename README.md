@@ -20,7 +20,9 @@ Chức năng: Volt, điện trở, tụ điện, diode, điện cảm, BJT/FET/J
 ## Lưu ý
 
 - Linh kiện SMD nằm ở mặt màn hình; ESP32, relay, jog hàn ở mặt sau. Relay và ổ cắm hàn tay.
-- Màn hình GC9A01, MAX6675, chân K của module sạc và các chân GP16/17/18/38/39 của module nối bằng dây vào 16 pad lỗ W1-W16 ở mép dưới PCB (chữ lụa 1…9, A…G). Bảng nối dây nằm trong `VOM_Schematic.html` và file Word.
+- PCB ôm theo module màn hình GC9A01: tròn Ø38 mm + đuôi rộng 23 mm (dài 45.5 mm). Màn hình hàn thẳng vào header 7 lỗ 2.54 mm ở đuôi (VCC ô vuông, GND, SCL, SDA, DC, CS, RST).
+- 14 pad lỗ nằm ngay trên header, chữ lụa ghi số chân ESP: 16 17 18 38 39 45 K / 3V3 GND 14 15 40 41 42. Hàn dây vào chân module ESP (14, 15, 16 ở mặt trên; 17, 18, 38-42, 45 ở mặt đáy), luồn qua lỗ Ø1.5 mm (ghi DAY, dưới đầu module) lên mặt trước rồi hàn vào pad. MAX6675 và chân K của module sạc cũng nối vào các pad này. J5 (Ø1.5): 5V từ mạch boost. Bảng nối dây nằm trong `VOM_Schematic.html` và file Word.
+- Mặt màn hình có chữ tên linh kiện (R1…, C1…, D1…, Q1…, U1), mặt sau có tên chân ESP, relay, cọc que đo, pin, còi.
 - Module ESP32-S3-Zero không đưa GP21, GP46, GP47 ra chân. Vì vậy MAX6675 dùng chung GP38 (SCK) và GP39 (SO) với trở 22k Que 1/2 (SCK, SO hàn chung vào pad W11, W12; CS = GP45), và firmware không còn xung CAL 1 kHz (`PIN_CAL_PWM = -1`).
 - Chân K của module sạc 5V-2A (hở mạch khoảng 1.6 V) nối qua diode kép D6 (BAT54C) với nút nhấn Jog: nhấn Jog vừa đọc được ở GP18 vừa kéo K xuống GND để đánh thức nguồn khi module sạc tự ngủ. Chưa kiểm chứng trên mạch thật.
 - PCB đã qua KiCad DRC (0 lỗi) nhưng **chưa được kiểm chứng trên mạch thật**. Hãy đối chiếu kích thước relay, jog và vị trí chân module ESP32-S3-Zero trước khi đặt số lượng lớn, và kiểm tra chiều xoay linh kiện trong bản xem trước của nhà gia công.

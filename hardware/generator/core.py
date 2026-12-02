@@ -20,7 +20,7 @@ def build_pads(parts):
             else:
                 layers = (p["side"],)
             out.append(dict(ref=p["ref"], num=pd["num"], x=p["x"] + rx, y=p["y"] + ry, w=w, h=h, shape=pd["shape"], drill=pd["drill"],
-                            layers=layers, net=p["nets"].get(pd["num"], "")))
+                            layers=layers, net=p["nets"].get(pd["num"], ""), npth=pd.get("npth", False)))
     return out
 
 def pad_box(pd):

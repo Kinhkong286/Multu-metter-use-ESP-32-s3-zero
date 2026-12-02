@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 import sys, os, pickle, json
 import design as D, write_pcb
 
@@ -6,17 +6,9 @@ parts = D.load_layout()
 tracks, vias, failed = pickle.load(open("route_result.pkl", "rb"))
 out = sys.argv[1] if len(sys.argv) > 1 else "out/VOM_ESP32S3_Round.kicad_pcb"
 os.makedirs(os.path.dirname(out), exist_ok=True)
-txt = []
 import math
-from layout import WIRE_R, WIRE_PITCH, WIRE_LIST, silk_char
-for i in range(len(WIRE_LIST)):
-    th = (i - (len(WIRE_LIST) - 1) / 2) * WIRE_PITCH / WIRE_R
-    txt.append((silk_char(i + 1), (WIRE_R - 1.5) * math.sin(th), (WIRE_R - 1.5) * math.cos(th), 0, 0.65))
-txt += [("1", -10.0, -11.7, 0, 0.8), ("2", -12.6, -9.5, 0, 0.8), ("3", -14.7, -6.8, 0, 0.8),
-        ("B+", 10.0, -11.7, 0, 0.8), ("B-", 12.6, -9.5, 0, 0.8),
-        ("S+", 12.2, -6.9, 0, 0.8), ("S-", 14.1, -4.3, 0, 0.8),
-        ("K1", 8.4, 8.0, 0, 0.8), ("K2", -13.2, 8.4, 0, 0.8),
-        ("VOM-S3", 11.8, 8.6, 0, 0.8), ("v6.1", 11.8, 9.6, 0, 0.8)]
+from silk import build_silk
+txt = build_silk(parts, tracks, vias)
 write_pcb.SILK_TEXT = txt
 write_pcb.write(out, parts, tracks, vias)
 pro = {

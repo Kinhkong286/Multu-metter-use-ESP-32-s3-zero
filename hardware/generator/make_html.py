@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 import sys, json, base64, io, html
 from PIL import Image
 import schem, docs_data as DD
@@ -118,8 +118,8 @@ input[type=search]{border:1px solid var(--line);background:var(--card);color:var
 <div class="tab" id="t2">
 <section class="card"><h2>Chân GPIO theo code</h2>
 __GPIO__
-<p class="note">Pad W1…W16 là pad lỗ: luồn dây qua lỗ rồi hàn. GP14, GP15, GP16 là pad cạnh dưới của module (mặt trên); GP17, 18, 38-42, 45 là pad mặt đáy module. Module ESP32-S3-Zero không đưa GP21, GP46, GP47 ra chân, nên MAX6675 dùng chung GP38 (SCK) và GP39 (SO) với trở 22k, và code không còn xung CAL 1 kHz. W13 nối chân K của module sạc qua D6 (BAT54C) để nhấn Jog đánh thức nguồn. GP2 = Jog gạt lên, GP43 (TX) = Jog gạt xuống, GP18 = nhấn: đúng theo <code>PIN_JOG_UP</code>, <code>PIN_JOG_DOWN</code>, <code>PIN_JOG_CENTER</code> trong code. Màn hình không dùng chân BLK (<code>PIN_TFT_BL = -1</code>).</p></section>
-<section class="card"><h2>16 pad hàn dây rời trên PCB (lỗ Ø0.7, pad Ø1.2, cung ở mép dưới)</h2>
+<p class="note">Chữ lụa trên mỗi pad là số chân ESP. Pad là pad lỗ: luồn dây qua lỗ Ø1.5 (ghi DAY, dưới đầu module) lên mặt trước rồi hàn. GP14, GP15, GP16 là pad cạnh dưới của module (mặt trên); GP17, 18, 38-42, 45 là pad mặt đáy module. Module ESP32-S3-Zero không đưa GP21, GP46, GP47 ra chân, nên MAX6675 dùng chung GP38 (SCK) và GP39 (SO) với trở 22k, và code không còn xung CAL 1 kHz. Pad K nối chân K của module sạc qua D6 (BAT54C) để nhấn Jog đánh thức nguồn. GP2 = Jog gạt lên, GP43 (TX) = Jog gạt xuống, GP18 = nhấn: đúng theo <code>PIN_JOG_UP</code>, <code>PIN_JOG_DOWN</code>, <code>PIN_JOG_CENTER</code> trong code. Màn hình không dùng chân BLK (<code>PIN_TFT_BL = -1</code>).</p></section>
+<section class="card"><h2>14 pad hàn dây rời trên PCB (lỗ Ø0.7, pad Ø1.2, 2 hàng × 7 ngay trên header màn hình)</h2>
 __WIRES__</section>
 <div class="two">
 <section class="card"><h3>Màn hình GC9A01 (7 chân)</h3>__TFT__</section>
@@ -132,10 +132,10 @@ __RELAY__
 
 <div class="tab" id="t3"><section class="card"><h2>Danh sách net</h2>__NETS__</section></div>
 <div class="tab" id="t4"><section class="card"><h2>Danh sách linh kiện (BOM)</h2>__BOM__
-<p class="note">Cọc que đo P1-P3, cọc pin J1-J2, cọc còi J3-J4 và pad hàn dây W1-W16 chỉ là pad đồng, không cần linh kiện. Điện trở/tụ cỡ 0603, tụ 100 nF điện áp ≥ 16 V, tụ 10 µF X5R ≥ 6.3 V. Mã LCSC để trống: chọn theo kho của nhà gia công.</p></section></div>
+<p class="note">Cọc que đo P1-P3, cọc pin J1-J2, cọc còi J3-J4 và pad hàn dây W1-W14 chỉ là pad đồng, không cần linh kiện. Điện trở/tụ cỡ 0603, tụ 100 nF điện áp ≥ 16 V, tụ 10 µF X5R ≥ 6.3 V. Mã LCSC để trống: chọn theo kho của nhà gia công.</p></section></div>
 
 <div class="tab" id="t5">
-<section class="card"><h2>PCB tròn Ø38 mm, 2 lớp</h2>
+<section class="card"><h2>PCB ôm theo màn hình (tròn Ø38 + đuôi 23 mm), 2 lớp</h2>
 <div class="imgs"><figure><img alt="Mặt sau PCB" src="__TOP__"><figcaption>Mặt sau (F.Cu): ESP32, relay, jog, cọc que đo</figcaption></figure>
 <figure><img alt="Mặt màn hình PCB" src="__BOT__"><figcaption>Mặt màn hình (B.Cu): linh kiện SMD, nhìn từ dưới</figcaption></figure></div></section>
 <section class="card"><h2>Thông số thiết kế</h2>__PCB__

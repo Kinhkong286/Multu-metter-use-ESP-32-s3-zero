@@ -6,15 +6,20 @@ import design as D, core
 S = 36  # px / mm
 def render(parts, tracks, vias, side, path, labels=True, ratsnest=None):
     """side 'F' (mat sau) hoac 'B' (mat man hinh, nhin lat guong khi xem tu sau -> ta ve nhu nhin tu mat B)."""
-    W = int((2 * D.R_BOARD + 2) * S)
-    im = Image.new("RGB", (W, W), (18, 40, 28))
+    W = int((2 * D.R_BOARD + 2) * S); Hh = int((D.TAIL_Y + D.R_BOARD + 2) * S)
+    im = Image.new("RGB", (W, Hh), (18, 40, 28))
     dr = ImageDraw.Draw(im)
     def T(x, y):
         if side == "B":
             x = -x
         return ((x + D.R_BOARD + 1) * S, (y + D.R_BOARD + 1) * S)
-    c = T(0, 0)
-    dr.ellipse([c[0] - D.R_BOARD * S, c[1] - D.R_BOARD * S, c[0] + D.R_BOARD * S, c[1] + D.R_BOARD * S], fill=(24, 60, 40), outline=(230, 220, 120))
+    import numpy as np
+    xs = (np.arange(W) / S - D.R_BOARD - 1); ys = (np.arange(Hh) / S - D.R_BOARD - 1)
+    if side == "B": xs = -xs
+    X, Y = np.meshgrid(xs, ys)
+    sdm = D.sd_board(X, Y)
+    arr = np.array(im); arr[sdm >= 0] = (24, 60, 40); arr[(sdm >= -0.08) & (sdm < 0.08)] = (230, 220, 120)
+    im = Image.fromarray(arr); dr = ImageDraw.Draw(im)
     col = (210, 60, 60) if side == "F" else (60, 110, 230)
     for t in tracks:
         if t["layer"] != side: continue
