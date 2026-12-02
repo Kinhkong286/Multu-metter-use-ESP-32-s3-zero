@@ -1,0 +1,14 @@
+build/
+backup/
+*.bin
+*.elf
+__pycache__/
+*.pkl
+*.kicad_prl
+*-backups/
+# file cu da duoc thay bang hardware/ (giu tren may, khong dua len repo)
+VOM_Final_SingleSided.kicad_pcb
+VOM_Schematic_Interactive.html
+VOM_PCB_Component_Locator.html
+Tai_Lieu_Nguyen_Ly_Va_Scope_Mach_VOM_ESP32S3.docx
+.history/
