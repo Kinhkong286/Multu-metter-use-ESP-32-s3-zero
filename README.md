@@ -1,9 +1,21 @@
 # VOM ESP32-S3 + Mini Oscilloscope
 
 Đồng hồ vạn năng + dao động ký mini dùng ESP32-S3-Zero và màn hình tròn GC9A01.
-Firmware: [`VOM_ESP32S3_v5_7.ino`](VOM_ESP32S3_v5_7.ino) (v6.1).
+Firmware: [`VOM_ESP32S3_v5_7.ino`](VOM_ESP32S3_v5_7.ino) (v6.5).
 
 Chức năng: Volt, điện trở, tụ điện, diode, điện cảm, BJT/FET/JFET, nhiệt độ (MAX6675), Scope.
+
+## ⚠️ Tình trạng kiểm chứng
+
+- **Firmware** được test trên **mạch tự làm (tự ủi mạch, hàn dây jump ở mặt trên)**.
+- **PCB trong `hardware/` do Claude (AI) tạo ra và CHƯA được test trên PCB in thật.** Chỉ mới qua KiCad DRC. Kích thước linh kiện, vị trí chân, chiều xoay linh kiện, sơ đồ nối dây và mọi phần phần cứng khác chưa được kiểm chứng. Hãy tự kiểm tra kỹ (xem trước gerber, đối chiếu linh kiện) trước khi đặt in.
+
+## Giao diện (v6.5)
+
+- 8 bộ giao diện chọn trong Setting: Đen cổ điển, Xanh đêm, Xám than, Sáng ngoài nắng, Xanh lục đêm, Hổ phách, Tím than, Trắng xanh biển. Có thể đổi bằng lệnh serial `THEME:0` đến `THEME:7`.
+- Cỡ chữ số đo, tiêu đề, chú thích, thông số phụ chỉnh từng nấc 3 đến 50 (9, 12, 18, 24 là cỡ sắc nhất; cỡ trên 24 được phóng).
+- Chỉnh màu số đo, đơn vị, chú thích, thông số phụ, nền và chữ tiêu đề; một lần chỉnh áp dụng cho mọi chế độ.
+- Scope: khung sóng lớn, AUTO V/div mịn, dịch sóng POS, chữ nhỏ trong khung.
 
 ## Phần cứng (`hardware/`)
 
@@ -25,5 +37,5 @@ Chức năng: Volt, điện trở, tụ điện, diode, điện cảm, BJT/FET/J
 - Mặt màn hình có chữ tên linh kiện (R1…, C1…, D1…, Q1…, U1), mặt sau có tên chân ESP, relay, cọc que đo, pin, còi.
 - Module ESP32-S3-Zero không đưa GP21, GP46, GP47 ra chân. Vì vậy MAX6675 dùng chung GP38 (SCK) và GP39 (SO) với trở 22k Que 1/2 (SCK, SO hàn chung vào pad W11, W12; CS = GP45), và firmware không còn xung CAL 1 kHz (`PIN_CAL_PWM = -1`).
 - Chân K của module sạc 5V-2A (hở mạch khoảng 1.6 V) nối qua diode kép D6 (BAT54C) với nút nhấn Jog: nhấn Jog vừa đọc được ở GP18 vừa kéo K xuống GND để đánh thức nguồn khi module sạc tự ngủ. Chưa kiểm chứng trên mạch thật.
-- PCB đã qua KiCad DRC (0 lỗi) nhưng **chưa được kiểm chứng trên mạch thật**. Hãy đối chiếu kích thước relay, jog và vị trí chân module ESP32-S3-Zero trước khi đặt số lượng lớn, và kiểm tra chiều xoay linh kiện trong bản xem trước của nhà gia công.
+- PCB đã qua KiCad DRC (0 lỗi) nhưng **do Claude tạo và chưa được test trên PCB in thật** (chỉ test firmware trên mạch tự ủi hàn jump mặt trên). Hãy đối chiếu kích thước relay, jog và vị trí chân module ESP32-S3-Zero trước khi đặt số lượng lớn, và kiểm tra chiều xoay linh kiện trong bản xem trước của nhà gia công.
 - Các tệp cũ ở thư mục gốc (`VOM_Final_SingleSided.kicad_pcb`, `VOM_Schematic_Interactive.html`, `VOM_PCB_Component_Locator.html`, `Tai_Lieu_Nguyen_Ly_Va_Scope_Mach_VOM_ESP32S3.docx`) đã được thay bằng bộ trong `hardware/`.

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * ============================================================================
  * DỰ ÁN: VOM ĐA NĂNG ESP32-S3-ZERO + MINI SCOPE + ĐO L DÙNG CHUNG 2 QUE ĐO
  * PHẦN CỨNG: Waveshare ESP32-S3-Zero (LDO 3.3V nội) + Boost 5V (qua SS24)
@@ -222,6 +222,7 @@ struct MenuStyle {
   uint8_t title;    // cỡ tiêu đề (pt, 3..50)
   uint8_t note;     // cỡ chú thích / giá trị chân trang (pt, 3..50)
 };
+struct UiScheme { uint16_t bg, card, grid, accent, pill, text, muted, val, unit, lbl, sub; };   // v6.3: bộ màu giao diện
 struct TFont { const GFXfont *f; float s; };   // font gốc + hệ số phóng => cỡ chữ bất kỳ
 struct UiMenuTheme { uint8_t top[3], bot[3]; uint16_t card, edge, text, sub, hl; };
 struct UiMenuColors { uint16_t card, edge, text, sub, hl, sel_text, title, good, bad; };
@@ -232,7 +233,7 @@ struct UiAnim { int16_t key; int8_t sel; float sel_from, top_from, top_to; uint3
 #define MENU_ROWS_N  11
 #define MENU_EDIT_N  9
 // 0 nền, 1 màu chữ, 2 màu chọn, 3 cỡ chữ, 4 cỡ tiêu đề, 5 cỡ chú thích, 6 font, 7 đậm, 8 hiệu ứng (0 = hàng cỡ chữ)
-static const uint8_t kMenuRowN[MENU_EDIT_N] = { 7, 8, 7, 0, 0, 0, 3, 2, 2 };
+static const uint8_t kMenuRowN[MENU_EDIT_N] = { 8, 8, 7, 0, 0, 0, 3, 2, 2 };
 static MenuStyle g_menu = { 2, 0, 0, 0, 9, 0, 1, 1, 12, 9 };
 static int8_t g_ms_idx = 0;
 static bool   g_ms_editing = false;
@@ -330,6 +331,8 @@ struct MeasureResult {
   uint8_t timebase_idx;
   uint8_t scope_volt_idx; // 0=AUTO, 1..7 = 0.5V..25V/div
   uint8_t scope_vdiv_eff; // thang V/div thực đang vẽ (AUTO tự chọn)
+  float scope_vdiv_val;   // v6.2: giá trị V/div thực (V), kể cả AUTO
+  int8_t scope_pos;       // v6.2: độ dịch sóng (bước 0.25 ô)
   float scope_mean;       // v6.0: điện áp trung bình của khung sóng (V)
   int16_t scope_zero_y;   // v6.0: vị trí vạch 0V trong khung (0..96, có thể nằm ngoài khung)
   bool scope_hold;        // HOLD mode cho Oscilloscope
@@ -431,6 +434,21 @@ float scope_spp(uint8_t idx) {
 const float VOLT_DIV_VALS[VOLT_DIV_N]   = { 0.0f, 0.2f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 5.0f, 8.0f, 10.0f, 15.0f, 20.0f, 25.0f };
 const char* VOLT_DIV_LABELS[VOLT_DIV_N] = {"AUTO","0.2V","0.5V","1V","1.5V","2V","3V","4V","5V","8V","10V","15V","20V","25V"};
 
+// v6.2: khung sóng cao 120px = 6 ô x 20px (trước: 96px = 4 ô x 24px). AUTO dùng bảng V/div mịn hơn
+// để sóng luôn choán 4..5 ô (tối đa 5/6 khung) thay vì chỉ ~55%.
+#define SCOPE_H       120
+#define SCOPE_DIV_PX  20.0f
+#define SCOPE_FILL_DIV 5.0f
+#define AUTO_VDIV_N 21
+static const float AUTO_VDIV[AUTO_VDIV_N] = { 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.8f, 1.0f, 1.2f, 1.5f, 2.0f, 2.5f,
+                                              3.0f, 4.0f, 5.0f, 6.0f, 8.0f, 10.0f, 12.0f, 15.0f, 20.0f, 25.0f };
+static volatile int8_t g_scope_pos = 0;   // dịch sóng lên/xuống, bước 0.25 ô (+ = sóng đi lên), -12..+12
+static void fmt_vdiv(char *out, size_t n, float v) {
+  if (v < 1.0f)                              snprintf(out, n, "%.0fmV", v * 1000.0f);
+  else if (fabsf(v - roundf(v)) < 0.05f)     snprintf(out, n, "%.0fV", v);
+  else                                       snprintf(out, n, "%.1fV", v);
+}
+
 const uint8_t bitmap_ohm_8x8[] PROGMEM = {
   0b00111100, 0b01000010, 0b01000010, 0b01000010,
   0b00100100, 0b00100100, 0b11100111, 0b00000000
@@ -522,53 +540,67 @@ void settings_read_nvs() {
 }
 
 // Số lựa chọn và con trỏ giá trị cho từng dòng của menu "Tùy chỉnh giao diện"
-// 0 PRESET 1 MODE 2 NEN 3 KHUNG SO 4 MAU SO 5 MAU DON VI 6 MAU CHU THICH 7 MAU TT PHU
-// 8 FONT 9 CO SO 10 CO TIEU DE 11 CO CHU THICH 12 CO TT PHU 13 MAC DINH 14 THOAT
+// v6.4: MỘT cấu hình chung cho TẤT CẢ các chế độ (không chọn từng mode nữa)
+// 0 THEME 1 MAU SO 2 MAU DON VI 3 MAU CHU THICH 4 MAU TT PHU 5 FONT 6 CO SO 7 CO TIEU DE 8 CO CHU THICH 9 CO TT PHU
+// 10 MAC DINH 11 THOAT
 // (Cỡ chữ / font / màu của menu Setting nằm ở menu "Mau menu" riêng)
-#define UI_ROWS_N 17
-#define UI_EDIT_N 15
+#define UI_ROWS_N 14
+#define UI_EDIT_N 12
 #define TITLE_FG_N 11   // 0=Tự động, 1..10 = bảng màu
 #define TITLE_BG_N 12   // 0=Theo mode, 1=Không nền, 2..11 = bảng màu
-static const uint8_t kUiRowN[UI_EDIT_N] = { 5, 7, 8, 7, 9, 7, 7, 7, 3, 0, 0, TITLE_FG_N, TITLE_BG_N, 0, 0 };   // 0 = hàng cỡ chữ 3..50
+static const uint8_t kUiRowN[UI_EDIT_N] = { 8, 9, 7, 7, 7, 3, 0, 0, 0, 0, TITLE_BG_N, TITLE_FG_N };   // 0 = hàng cỡ chữ 3..50
 static uint8_t g_title_fg[UI_MODES_N] = {0};   // v6.1: màu chữ tiêu đề từng mode (NVS "tfg")
 static uint8_t g_title_bg[UI_MODES_N] = {0};   // v6.1: màu nền tiêu đề từng mode (NVS "tbg")
+// v6.3: màu tùy chỉnh (theme số 3), đặt qua cổng USB: bg card grid accent pill text muted val unit lbl sub (RGB565)
+static uint16_t g_custom_col[11] = { 0x0000, 0x10B1, 0x2A0C, 0x36DE, 0x0BEB, 0xFFFF, 0x7C49, 0xFFFF, 0x36DE, 0xB5F9, 0x7C49 };
 uint8_t* ui_row_ptr(uint8_t row, uint8_t em) {
   ModeColorCfg &mc = g_ui_cfg.modes[em % UI_MODES_N];
   switch (row) {
     case 0:  return &g_ui_cfg.preset;
-    case 1:  return &g_ui_edit_mode;
-    case 2:  return &mc.bg_idx;
-    case 3:  return &mc.card_idx;
-    case 4:  return &mc.val_idx;
-    case 5:  return &mc.unit_idx;
-    case 6:  return &mc.lbl_idx;
-    case 7:  return &mc.sub_idx;
-    case 8:  return &g_ui_cfg.font_style;
-    case 9:  return &g_ui_cfg.sz_val;
-    case 10: return &g_ui_cfg.sz_title;
+    case 1:  return &mc.val_idx;
+    case 2:  return &mc.unit_idx;
+    case 3:  return &mc.lbl_idx;
+    case 4:  return &mc.sub_idx;
+    case 5:  return &g_ui_cfg.font_style;
+    case 6:  return &g_ui_cfg.sz_val;
+    case 7:  return &g_ui_cfg.sz_title;
+    case 8:  return &g_ui_cfg.sz_lbl;
+    case 9:  return &g_ui_cfg.sz_sub;
+    case 10: return &g_title_bg[em % UI_MODES_N];
     case 11: return &g_title_fg[em % UI_MODES_N];
-    case 12: return &g_title_bg[em % UI_MODES_N];
-    case 13: return &g_ui_cfg.sz_lbl;
-    case 14: return &g_ui_cfg.sz_sub;
   }
   return nullptr;
 }
 
+// Chép cấu hình màu của chế độ 0 sang mọi chế độ (một thông số chung cho tất cả)
+void ui_cfg_unify_modes() {
+  for (uint8_t m = 1; m < UI_MODES_N; m++) g_ui_cfg.modes[m] = g_ui_cfg.modes[0];
+  for (uint8_t m = 1; m < UI_MODES_N; m++) { g_title_fg[m] = g_title_fg[0]; g_title_bg[m] = g_title_bg[0]; }
+}
+
+// v6.3: chọn theme = đưa mọi mode về "theo theme" (màu nằm trong bảng UiScheme), bỏ khung số
 void ui_apply_preset(uint8_t p) {
-  static const uint8_t bgp[4] = { 0, 2, 6, 7 };
-  static const uint8_t cdp[4] = { 0, 3, 2, 0 };
-  if (p > 3) return;
+  if (p > 7) return;
   for (uint8_t m = 0; m < UI_MODES_N; m++) {
-    g_ui_cfg.modes[m].bg_idx   = bgp[p];
-    g_ui_cfg.modes[m].card_idx = cdp[p];
+    g_ui_cfg.modes[m].bg_idx   = 0;
+    g_ui_cfg.modes[m].card_idx = 0;
+    g_ui_cfg.modes[m].val_idx  = 0;
+    g_ui_cfg.modes[m].unit_idx = 0;
+    g_ui_cfg.modes[m].lbl_idx  = 0;
+    g_ui_cfg.modes[m].sub_idx  = 0;
+    g_title_fg[m] = 0;
+    g_title_bg[m] = 0;
   }
+  // Menu Setting đổi theo cùng bộ màu (Đen / Xanh biển / Xám khói / Đen)
+  g_menu.bg = 7; g_menu.hl = 0; g_menu.text = 0; g_menu.bold = 0;   // 7 = menu lấy màu theo theme, chữ thường mảnh
+  menu_cfg_save_nvs();
 }
 
 void ui_cfg_load_defaults() {
   g_ui_cfg.font_style = 0; // SANS
-  g_ui_cfg.sz_val     = 24;
-  g_ui_cfg.sz_lbl     = 9;
-  g_ui_cfg.sz_sub     = 9;
+  g_ui_cfg.sz_val     = 36;
+  g_ui_cfg.sz_lbl     = 8;  // <= 8: font 5x7 nhỏ như bản tham khảo
+  g_ui_cfg.sz_sub     = 8;
   g_ui_cfg.sz_title   = 9;
   g_ui_cfg.preset     = 0; // Classic Black
   for (uint8_t m = 0; m < UI_MODES_N; m++) {
@@ -589,6 +621,8 @@ void ui_cfg_save_nvs() {
     p.putBytes("cfg2", &g_ui_cfg, sizeof(UiCustomConfig));
     p.putBytes("tfg", g_title_fg, sizeof(g_title_fg));
     p.putBytes("tbg", g_title_bg, sizeof(g_title_bg));
+    p.putBytes("ccol", g_custom_col, sizeof(g_custom_col));
+    p.putUChar("v65", 1);
     p.end();
   }
 }
@@ -596,6 +630,13 @@ void ui_cfg_save_nvs() {
 void ui_cfg_read_nvs() {
   ui_cfg_load_defaults();
   Preferences p;
+  bool v63 = false;
+  if (p.begin("vom_ui", true)) {
+    v63 = (p.getUChar("v65", 0) == 1);
+    if (p.getBytesLength("ccol") == sizeof(g_custom_col)) p.getBytes("ccol", g_custom_col, sizeof(g_custom_col));
+    p.end();
+  }
+  if (!v63) { ui_apply_preset(0); ui_cfg_save_nvs(); return; }   // v6.3: lần đầu lên bản mới => dùng bộ giao diện mặc định mới
   if (p.begin("vom_ui", true)) {
     if (p.getBytesLength("cfg2") == sizeof(UiCustomConfig)) {
       p.getBytes("cfg2", &g_ui_cfg, sizeof(UiCustomConfig));
@@ -612,14 +653,14 @@ void ui_cfg_read_nvs() {
     p.end();
   }
   if (g_ui_cfg.font_style > 2) g_ui_cfg.font_style = 0;
-  if (g_ui_cfg.sz_val < FONT_PT_MIN || g_ui_cfg.sz_val > FONT_PT_MAX)       g_ui_cfg.sz_val = 24;
-  if (g_ui_cfg.sz_lbl < FONT_PT_MIN || g_ui_cfg.sz_lbl > FONT_PT_MAX)       g_ui_cfg.sz_lbl = 9;
-  if (g_ui_cfg.sz_sub < FONT_PT_MIN || g_ui_cfg.sz_sub > FONT_PT_MAX)       g_ui_cfg.sz_sub = 9;
+  if (g_ui_cfg.sz_val < FONT_PT_MIN || g_ui_cfg.sz_val > FONT_PT_MAX)       g_ui_cfg.sz_val = 36;
+  if (g_ui_cfg.sz_lbl < FONT_PT_MIN || g_ui_cfg.sz_lbl > FONT_PT_MAX)       g_ui_cfg.sz_lbl = 8;
+  if (g_ui_cfg.sz_sub < FONT_PT_MIN || g_ui_cfg.sz_sub > FONT_PT_MAX)       g_ui_cfg.sz_sub = 8;
   if (g_ui_cfg.sz_title < FONT_PT_MIN || g_ui_cfg.sz_title > FONT_PT_MAX)   g_ui_cfg.sz_title = 9;
-  if (g_ui_cfg.preset > 4)     g_ui_cfg.preset = 0;
+  if (g_ui_cfg.preset > 7)     g_ui_cfg.preset = 0;
   for (uint8_t m = 0; m < UI_MODES_N; m++) {
     if (g_ui_cfg.modes[m].bg_idx > 7)   g_ui_cfg.modes[m].bg_idx = 0;
-    if (g_ui_cfg.modes[m].card_idx > 6) g_ui_cfg.modes[m].card_idx = 0;
+    g_ui_cfg.modes[m].card_idx = 0;   // v6.3: đã bỏ "Khung số"
     if (g_ui_cfg.modes[m].val_idx > 8)  g_ui_cfg.modes[m].val_idx = 0;
     if (g_ui_cfg.modes[m].lbl_idx > 6)  g_ui_cfg.modes[m].lbl_idx = 0;
     if (g_ui_cfg.modes[m].unit_idx > 6) g_ui_cfg.modes[m].unit_idx = 0;
@@ -627,10 +668,11 @@ void ui_cfg_read_nvs() {
     if (g_title_fg[m] >= TITLE_FG_N)    g_title_fg[m] = 0;
     if (g_title_bg[m] >= TITLE_BG_N)    g_title_bg[m] = 0;
   }
+  ui_cfg_unify_modes();   // v6.4: một cấu hình chung cho mọi chế độ
 }
 
 void menu_cfg_load_defaults() {
-  g_menu = { 2, 0, 0, 0, 9, 0, 1, 1, 12, 9 };
+  g_menu = { 2, 7, 0, 0, 9, 0, 0, 1, 12, 9 };
 }
 
 void menu_cfg_save_nvs() {
@@ -678,7 +720,9 @@ uint8_t* menu_row_ptr(uint8_t row) {
   return nullptr;
 }
 
+// v6.4: chỉ 4 cỡ chữ gốc thật sự khác nhau (9/12/18/24) nên mỗi nấc nhảy sang cỡ kế tiếp (trước: 1pt/nấc, nhiều nấc trông y hệt nhau)
 uint8_t font_pt_step(uint8_t v, bool up) {
+  if (v < FONT_PT_MIN) v = FONT_PT_MIN;
   if (up) return (v >= FONT_PT_MAX) ? FONT_PT_MIN : v + 1;
   return (v <= FONT_PT_MIN) ? FONT_PT_MAX : v - 1;
 }
@@ -1214,36 +1258,42 @@ void process_oscilloscope_burst(MeasureResult &res, uint8_t &tb_idx, uint8_t vol
     res.scope_mean = (raw_to_mv_f((float)acc / (float)total) - mv_zero) / 1000.0f * k_volt;
   }
   static float center_v = 0.0f;      // điện áp nằm ở vạch giữa khung
-  static uint8_t center_vdiv = 0;
+  static float center_vdiv = 0.0f;
+  float v_div;
   if (v_eff == 0) {
-    // AUTO: chọn V/div theo biên độ đỉnh-đỉnh (sóng cao tối đa 3/4 khung), có trễ để không nhảy thang liên tục
-    static uint8_t auto_v = 5;
+    // AUTO: chọn V/div từ bảng mịn sao cho sóng (đỉnh-đỉnh) choán tối đa 5/6 khung; có trễ để không nhảy thang liên tục
+    static uint8_t auto_i = 8;
     const float vpp = v_max - v_min;
-    uint8_t want = VOLT_DIV_N - 1;
-    for (uint8_t d = VOLT_DIV_AUTO_MIN; d < VOLT_DIV_N; d++) {
-      if (vpp <= 3.0f * VOLT_DIV_VALS[d]) { want = d; break; }
+    uint8_t want = AUTO_VDIV_N - 1;
+    for (uint8_t d = 0; d < AUTO_VDIV_N; d++) {
+      if (vpp <= SCOPE_FILL_DIV * AUTO_VDIV[d]) { want = d; break; }
     }
-    if (want > auto_v) auto_v = want;
-    else if (want < auto_v && vpp <= 2.6f * VOLT_DIV_VALS[auto_v - 1]) auto_v = want;
-    v_eff = auto_v;
+    if (want > auto_i) auto_i = want;
+    else if (want < auto_i && vpp <= (SCOPE_FILL_DIV - 0.6f) * AUTO_VDIV[auto_i - 1]) auto_i = want;
+    v_div = AUTO_VDIV[auto_i];
     // Căn giữa: điểm giữa đỉnh trên - đỉnh dưới luôn nằm ở giữa khung (lệch nhỏ thì bám mượt cho đỡ rung)
     const float mid_v = (v_max + v_min) * 0.5f;
-    if (center_vdiv != v_eff || fabsf(mid_v - center_v) > 0.25f * VOLT_DIV_VALS[v_eff]) center_v = mid_v;
+    if (center_vdiv != v_div || fabsf(mid_v - center_v) > 0.25f * v_div) center_v = mid_v;
     else center_v += 0.2f * (mid_v - center_v);
-    center_vdiv = v_eff;
+    center_vdiv = v_div;
   } else {
-    center_v = 0.0f;   // chỉnh tay: 0V cố định ở giữa
-    center_vdiv = 0;
+    v_div = VOLT_DIV_VALS[v_eff];
+    center_v = 0.0f;   // chỉnh tay: 0V ở giữa khung (dịch bằng POS)
+    center_vdiv = 0.0f;
   }
+  // Dịch sóng lên/xuống như núm POSITION của máy sóng thật (cal_view không dịch)
+  const float pos_px = cal_view ? 0.0f : (float)g_scope_pos * 0.25f * SCOPE_DIV_PX;
+  const int   H_MAX  = cal_view ? 96 : SCOPE_H;
   res.scope_vdiv_eff = v_eff;
-  const float v_div = VOLT_DIV_VALS[v_eff];
-  res.scope_zero_y = (int16_t)constrain(48.0f + center_v * 24.0f / v_div, -1000.0f, 1000.0f);
+  res.scope_vdiv_val = v_div;
+  res.scope_pos = g_scope_pos;
+  res.scope_zero_y = (int16_t)constrain((float)(SCOPE_H / 2) + center_v * SCOPE_DIV_PX / v_div - pos_px, -1000.0f, 1000.0f);
 
   for (uint8_t x = 0; x < SCOPE_DISPLAY_WIDTH; x++) {
     float pos = (float)trigger_idx + (float)x * spp_now;
     int i0 = (int)pos;
     if (i0 >= total - 1) {
-      res.wave_data[x] = cal_view ? 80 : 48;
+      res.wave_data[x] = cal_view ? 80 : (uint8_t)constrain((int)lroundf((float)(SCOPE_H / 2) - pos_px), 0, SCOPE_H);
       continue;
     }
     float val;
@@ -1261,9 +1311,9 @@ void process_oscilloscope_burst(MeasureResult &res, uint8_t &tb_idx, uint8_t vol
     float mv = raw_to_mv_f(val);
     float v_sample = ((mv - mv_zero) / 1000.0f) * k_volt;
     int y = cal_view ? (80 - (int)lroundf(v_sample * 24.0f))
-                     : (48 - (int)lroundf((v_sample - center_v) * 24.0f / v_div));
+                     : ((int)lroundf((float)(SCOPE_H / 2) - pos_px - (v_sample - center_v) * SCOPE_DIV_PX / v_div));
     if (y < 0)  y = 0;
-    if (y > 96) y = 96;
+    if (y > H_MAX) y = H_MAX;
     res.wave_data[x] = (uint8_t)y;
   }
 }
@@ -1300,7 +1350,7 @@ bool check_voltage_safety() {
   pinMode(PIN_R470K_QUE1, OUTPUT); digitalWrite(PIN_R470K_QUE1, LOW);
   pinMode(PIN_R470K_QUE2, OUTPUT); digitalWrite(PIN_R470K_QUE2, LOW);
   pinMode(PIN_R470K_QUE3, OUTPUT); digitalWrite(PIN_R470K_QUE3, LOW);
-  delayMicroseconds(300);
+  delayMicroseconds(800);   // v6.2: chờ lâu hơn cho nút hở xả hết điện tích ký sinh
 
   int mv1 = read_internal_adc_filtered(PIN_QUE1_ADC, 8);
   int mv2 = read_internal_adc_filtered(PIN_QUE2_ADC, 8);
@@ -1325,6 +1375,16 @@ bool check_voltage_safety() {
     }
   }
   return false; // Nguồn áp thật bên ngoài -> Báo nguy hiểm!
+}
+
+// v6.2: lọc nhiễu cho cảnh báo điện áp. Mỗi lần thấy áp: BỎ QUA phép đo chu kỳ đó (an toàn), nhưng chỉ bật cờ
+// cảnh báo sau 3 lần liên tiếp. Que hở cảm ứng nhiễu thoáng qua thì không còn nháy "có điện áp".
+static uint8_t g_haz_cnt = 0;
+static bool hazard_gate(MeasureResult &res) {
+  if (check_voltage_safety()) { g_haz_cnt = 0; res.has_voltage_hazard = false; return true; }
+  if (g_haz_cnt < 255) g_haz_cnt++;
+  if (g_haz_cnt >= 3) res.has_voltage_hazard = true;
+  return false;
 }
 
 // Đo điện trở một dải (tách r_fwd, r_rev; phát hiện TỤ đang nạp bằng cách ĐO LẠI sau vài ms)
@@ -1365,13 +1425,14 @@ void measure_res_single_range(uint8_t range_id, float &r_fwd, float &r_rev, bool
   // Với MỌI trường hợp có dòng chạy (V2 > 30mV) ở dải thấp: đo lại sau 5ms (20ms nếu giống ngắn mạch để bắt tụ ~470uF).
   // Điện trở / ngắn mạch thật thì V1, V2 đứng yên -> không phải tụ.
   is_charging_cap = false;
-  if (range_id == 0 && v2_f > 30) {
+  // v6.2: ngưỡng V2 > 150mV (hở mạch chỉ còn nhiễu ADC vài chục mV nên không còn nhận nhầm là tụ)
+  if (range_id == 0 && v2_f > 150) {
     bool short_like = ((v1_f - v2_f) < 100);
     vTaskDelay(pdMS_TO_TICKS(short_like ? 20 : 5));
     int v1_f2 = read_internal_adc_filtered(PIN_QUE1_ADC, 16);
     int v2_f2 = read_internal_adc_filtered(PIN_QUE2_ADC, 16);
     int thr = short_like ? 30 : 60;
-    bool decaying = ((v2_f - v2_f2) > 15) && (v2_f2 < (v2_f * 6) / 10);   // dòng nạp tụ tắt dần
+    bool decaying = ((v2_f - v2_f2) > 40) && (v2_f2 < (v2_f * 6) / 10);   // dòng nạp tụ tắt dần
     if (abs(v2_f2 - v2_f) > thr || abs(v1_f2 - v1_f) > thr || decaying) {
       is_charging_cap = true;
       que_do_set_all_hiz();
@@ -1382,9 +1443,9 @@ void measure_res_single_range(uint8_t range_id, float &r_fwd, float &r_rev, bool
   }
 
   // v5.9: Dải 22k / 470k cũng phải kiểm tra tụ: tụ 104 đang nạp ở dải 22k trước đây bị báo thành trở ~20k
-  if (range_id > 0 && v2_f > 20) {
+  if (range_id > 0 && v2_f > 150) {
     uint32_t gap_ms = (range_id == 1) ? 8 : 15;
-    int thr = max(20, v2_f / 10);
+    int thr = max(40, v2_f / 10);
     vTaskDelay(pdMS_TO_TICKS(gap_ms));
     int v2_a = read_internal_adc_filtered(PIN_QUE2_ADC, 24);
     if ((v2_f - v2_a) > thr) {
@@ -2646,7 +2707,7 @@ void Task_Measure(void *pvParameters) {
             if (n == 0) *p = font_pt_step(*p, cmd == CMD_JOG_UP);        // cỡ chữ: từng nấc 1pt
             else *p = (cmd == CMD_JOG_UP) ? (uint8_t)((*p + 1) % n) : (uint8_t)((*p + n - 1) % n);
             if (g_ui_menu_idx == 0)       ui_apply_preset(*p);          // đổi theme tổng thể
-            else if (g_ui_menu_idx != 1)  g_ui_cfg.preset = 4;          // chỉnh tay => Custom
+            else                          ui_cfg_unify_modes();         // màu chỉnh 1 lần, áp cho TẤT CẢ chế độ
           } else if (cmd == CMD_BTN_SHORT || cmd == CMD_BTN_DOUBLE || cmd == CMD_BTN_LONG || cmd == CMD_BTN_MENU) {
             g_ui_editing = false;
             ui_cfg_save_nvs();
@@ -2969,6 +3030,8 @@ void Task_Measure(void *pvParameters) {
             if (timebase_idx < 6) timebase_idx++;
           } else if (scope_adj_mode == 1) {
             if (scope_volt_idx < VOLT_DIV_N - 1) scope_volt_idx++;
+          } else if (scope_adj_mode == 4) {
+            if (g_scope_pos < 12) g_scope_pos++;   // gạt lên: sóng đi lên
           } else if (scope_adj_mode == 3) {
             // Đang chọn [CAL] trong Scope -> Gạt mở màn hình CALIB SCOPE (thấy dạng sóng xung chuẩn 1kHz)
             scope_adj_mode = 0;
@@ -2988,6 +3051,8 @@ void Task_Measure(void *pvParameters) {
             if (timebase_idx > 0) timebase_idx--;
           } else if (scope_adj_mode == 1) {
             if (scope_volt_idx > 0) scope_volt_idx--;
+          } else if (scope_adj_mode == 4) {
+            if (g_scope_pos > -12) g_scope_pos--;  // gạt xuống: sóng đi xuống
           } else if (scope_adj_mode == 3) {
             // Đang chọn [CAL] trong Scope -> Gạt mở màn hình CALIB SCOPE (thấy dạng sóng xung chuẩn 1kHz)
             scope_adj_mode = 0;
@@ -3022,8 +3087,9 @@ void Task_Measure(void *pvParameters) {
         } else if (state == STATE_RES || state == STATE_CAPD || state == STATE_INDUCTOR || state == STATE_BJT) {
           hold_active = !hold_active;
         } else if (state == STATE_OSCILLOSCOPE) {
-          // Nhấn 1x xoay vòng: 0 (TIME/DIV) -> 1 (VOLT/DIV) -> 2 (HOLD) -> 3 (CAL) -> 0
-          scope_adj_mode = (scope_adj_mode + 1) % 4;
+          // Nhấn 1x xoay vòng: 0 (TIME/DIV) -> 1 (VOLT/DIV) -> 4 (POS dịch sóng) -> 2 (HOLD) -> 3 (CAL) -> 0
+          static const uint8_t kAdjNext[5] = { 1, 4, 3, 0, 2 };
+          scope_adj_mode = kAdjNext[scope_adj_mode % 5];
           scope_hold = (scope_adj_mode == 2);
           if (!scope_hold) auto_set_req = false;
         } else if (state == STATE_TEMPERATURE) {
@@ -3161,13 +3227,11 @@ void Task_Measure(void *pvParameters) {
           break;
         }
         // Kiểm tra an toàn điện áp tồn dư trên que đo (có tự xả tụ tồn dư)
-        if (!check_voltage_safety()) {
-          res.has_voltage_hazard = true;
+        if (!hazard_gate(res)) {
           buzzer_continuity_set(false);
-          delay_check_cmd(150);
+          delay_check_cmd(100);
           break;
         }
-        res.has_voltage_hazard = false;
 
         float r_fwd_lo = 0, r_rev_lo = 0;
         bool is_cap_charge = false;
@@ -3224,6 +3288,15 @@ void Task_Measure(void *pvParameters) {
           }
         }
 
+        // v6.2: chỉ báo "CÓ TỤ" khi nhận dạng được 3 lần đo liên tiếp (lọc nhiễu khi hở que)
+        static uint8_t cap_hint_cnt = 0;
+        if (r_final < 0.0f && strcmp(hint, "CAP") == 0) {
+          if (cap_hint_cnt < 255) cap_hint_cnt++;
+          if (cap_hint_cnt < 3) hint = "OPEN";
+        } else {
+          cap_hint_cnt = 0;
+        }
+
         if (r_final >= 0.0f && r_final < 2000000.0f) {
           rlcd_open_streak = 0;
           g_last_raw_r = r_final;
@@ -3267,12 +3340,10 @@ void Task_Measure(void *pvParameters) {
           delay_check_cmd(100);
           break;
         }
-        if (!check_voltage_safety()) {
-          res.has_voltage_hazard = true;
-          delay_check_cmd(150);
+        if (!hazard_gate(res)) {
+          delay_check_cmd(100);
           break;
         }
-        res.has_voltage_hazard = false;
 
         float r_fwd_lo = 0, r_rev_lo = 0;
         bool is_cap_charge = false;
@@ -3361,12 +3432,7 @@ void Task_Measure(void *pvParameters) {
         buzzer_continuity_set(false);
         relay_set_mode(state);
         if (!hold_active) {
-          if (!check_voltage_safety()) {
-            res.has_voltage_hazard = true;
-          } else {
-            res.has_voltage_hazard = false;
-            measure_semiconductor_auto(res);
-          }
+          if (hazard_gate(res)) measure_semiconductor_auto(res);
         }
         delay_check_cmd(350);
         break;
@@ -3452,26 +3518,54 @@ static UiPal g_pal = PAL_DARK;
 #define CLR_GOLD    g_pal.gold
 
 // ----------------------------------------------------------------------------
+// v6.3: 3 BỘ GIAO DIỆN ĐƠN GIẢN + 1 BỘ TÙY CHỈNH (đặt màu qua USB, không cần nạp lại firmware)
+// Chữ trên nền màu luôn là chữ TRẮNG; nền màu (pill, nút chọn) đã làm đậm để chữ trắng vẫn rõ.
+// ----------------------------------------------------------------------------
+static const UiScheme kSchemes[8] = {
+  // bg                  card                    grid                    accent                   pill                    text                    muted                    val                     unit                     lbl                      sub
+  { 0x0000,              RGB565(16, 22, 30),     RGB565(38, 48, 60),     RGB565(51, 214, 240),    RGB565(11, 127, 153),   0xFFFF,                 RGB565(124, 135, 148),   0xFFFF,                 RGB565(51, 214, 240),    RGB565(180, 190, 200),   RGB565(124, 135, 148) },  // 0 Đen cổ điển
+  { RGB565(7, 26, 46),   RGB565(13, 39, 66),     RGB565(29, 58, 87),     RGB565(77, 184, 255),    RGB565(28, 111, 181),   0xFFFF,                 RGB565(110, 140, 168),   RGB565(255, 216, 77),   0xFFFF,                  RGB565(143, 196, 240),   RGB565(110, 140, 168) },  // 1 Xanh đêm
+  { RGB565(27, 32, 39),  RGB565(38, 45, 54),     RGB565(52, 60, 71),     RGB565(124, 240, 168),   RGB565(46, 139, 87),    RGB565(242, 245, 248),  RGB565(122, 134, 150),   RGB565(124, 240, 168),  RGB565(242, 245, 248),   RGB565(169, 180, 194),   RGB565(122, 134, 150) },  // 2 Xám than
+  { RGB565(236, 240, 245), 0xFFFF,                 RGB565(200, 210, 222),  RGB565(14, 98, 170),     RGB565(14, 98, 170),    RGB565(12, 22, 40),     RGB565(80, 95, 115),     RGB565(10, 40, 110),    RGB565(14, 98, 170),     RGB565(60, 75, 95),      RGB565(90, 105, 125) },   // 3 Sáng (ngoài nắng)
+  { RGB565(4, 22, 18),   RGB565(8, 36, 30),      RGB565(22, 62, 52),     RGB565(60, 230, 170),    RGB565(16, 120, 92),    0xFFFF,                 RGB565(110, 150, 140),   RGB565(120, 255, 170),  0xFFFF,                  RGB565(150, 205, 190),   RGB565(110, 150, 140) },  // 4 Xanh lục đêm
+  { RGB565(24, 14, 4),   RGB565(40, 26, 10),     RGB565(74, 52, 24),     RGB565(255, 170, 40),    RGB565(150, 88, 8),     0xFFFF,                 RGB565(160, 135, 100),   RGB565(255, 200, 60),   0xFFFF,                  RGB565(210, 180, 140),   RGB565(160, 135, 100) },  // 5 Hổ phách
+  { RGB565(20, 10, 40),  RGB565(34, 20, 62),     RGB565(62, 44, 100),    RGB565(255, 120, 200),   RGB565(140, 50, 140),   0xFFFF,                 RGB565(150, 135, 185),   0xFFFF,                 RGB565(255, 140, 210),   RGB565(190, 170, 230),   RGB565(150, 135, 185) },  // 6 Tím than
+  { 0xFFFF,              RGB565(232, 242, 252),  RGB565(190, 208, 230),  RGB565(0, 90, 200),      RGB565(0, 90, 200),     RGB565(8, 24, 60),      RGB565(90, 105, 130),    RGB565(0, 60, 160),     RGB565(0, 90, 200),      RGB565(50, 70, 105),     RGB565(90, 105, 130) }    // 7 Trắng xanh biển
+};
+static const bool kSchemeLight[8] = { false, false, false, true, false, false, false, true };
+static UiScheme g_sch = kSchemes[0];
+static bool g_sch_light = false;   // nền sáng: dùng bảng màu chữ tối
+static UiScheme ui_scheme_get(uint8_t p) { return kSchemes[p & 7]; }
+
+// ----------------------------------------------------------------------------
 // VẼ CHỮ CỠ BẤT KỲ: đúng cỡ 9/12/18/24 vẽ nguyên bản; cỡ khác nội suy từ font gốc gần nhất (khử răng cưa)
 // ----------------------------------------------------------------------------
 uint16_t rgb565_blend(uint16_t bg, uint16_t fg, uint8_t alpha);
 
 static int16_t g_clip_x0 = 0, g_clip_x1 = 240;   // vùng cắt ngang (chữ chạy trong dòng menu)
 
-TFont tfont(uint8_t style, uint8_t pt, bool bold) {
-  static const GFXfont *const tbl[3][2][4] = {
+static const GFXfont *const kFontTbl[3][2][4] = {
     { { &FreeSans9pt7b,  &FreeSans12pt7b,  &FreeSans18pt7b,  &FreeSans24pt7b },
       { &FreeSansBold9pt7b,  &FreeSansBold12pt7b,  &FreeSansBold18pt7b,  &FreeSansBold24pt7b } },
     { { &FreeMono9pt7b,  &FreeMono12pt7b,  &FreeMono18pt7b,  &FreeMono24pt7b },
       { &FreeMonoBold9pt7b,  &FreeMonoBold12pt7b,  &FreeMonoBold18pt7b,  &FreeMonoBold24pt7b } },
     { { &FreeSerif9pt7b, &FreeSerif12pt7b, &FreeSerif18pt7b, &FreeSerif24pt7b },
       { &FreeSerifBold9pt7b, &FreeSerifBold12pt7b, &FreeSerifBold18pt7b, &FreeSerifBold24pt7b } }
-  };
-  static const uint8_t src_pt[4] = { 9, 12, 18, 24 };
+};
+static const uint8_t kFontSrcPt[4] = { 9, 12, 18, 24 };
+
+TFont tfont(uint8_t style, uint8_t pt, bool bold) {
   pt = constrain(pt, FONT_PT_MIN, FONT_PT_MAX);
+  // v6.3: chỉ dùng bitmap gốc 9/12/18/24pt (vẽ nguyên bản, nét sắc như bản cũ). Mọi cỡ yêu cầu được làm tròn
+  // về cỡ gốc gần nhất; không còn nội suy/thu phóng làm chữ mờ.
+  // v6.5: cỡ 9/12/18/24 vẽ nguyên bản (sắc nét). Cỡ khác lấy font gốc lớn nhất không vượt quá rồi phóng/thu
+  // cạnh sắc (lấy mẫu, không làm mờ). Cỡ > 24 phóng từ font 24pt.
   uint8_t k = 0;
-  while (k < 3 && src_pt[k] < pt) k++;
-  TFont r = { tbl[style % 3][bold ? 1 : 0][k], (float)pt / (float)src_pt[k] };
+  for (uint8_t i = 0; i < 4; i++) if (pt >= kFontSrcPt[i]) k = i;
+  // Chữ nhỏ (<= 12pt) luôn dùng nét THƯỜNG mảnh như bản cũ (nét đậm 1-bit cỡ nhỏ bị bết, nhìn mờ); chữ lớn vẫn đậm
+  float sc = (float)pt / kFontSrcPt[k];
+  if (pt <= 24 && sc > 1.0f) sc = 1.0f;   // chữ nhỏ/vừa: giữ nguyên bitmap gốc cho sắc nét (không phóng giữa các cỡ gốc)
+  TFont r = { kFontTbl[style % 3][(bold && pt >= 15) ? 1 : 0][k], sc };
   return r;
 }
 
@@ -3507,7 +3601,7 @@ void tf_draw(GFXcanvas16 *cv, float pen_x, int16_t base_y, const char *txt, cons
   uint16_t *buf = cv->getBuffer();
   const float s = t.s, inv = 1.0f / s;
   const bool native = fabsf(s - 1.0f) < 0.001f;
-  const int N = (s < 0.55f) ? 4 : 3;
+  const int N = (s > 1.0f) ? 1 : ((s < 0.55f) ? 4 : 3);   // phóng to: 1 mẫu/điểm => cạnh sắc, không mờ
   for (const char *p = txt; *p; p++) {
     uint8_t c = (uint8_t)*p;
     if (c < t.f->first || c > t.f->last) continue;
@@ -3525,6 +3619,22 @@ void tf_draw(GFXcanvas16 *cv, float pen_x, int16_t base_y, const char *txt, cons
           continue;
         }
         int hit = 0;
+        if (s < 1.0f) {
+          // Thu nhỏ: lấy mẫu lưới NxN, mỗi mẫu là điểm ảnh gốc gần nhất => độ phủ (box filter) cho viền mịn
+          for (int j = 0; j < N; j++) {
+            int iv = (int)floorf((y + (j + 0.5f) / N - top) * inv);
+            for (int i = 0; i < N; i++) {
+              int iu = (int)floorf((x + (i + 0.5f) / N - left) * inv);
+              hit += tf_bit(bm, gw, gh, iu, iv);
+            }
+          }
+          if (!hit) continue;
+          int al = hit * 255 / (N * N);
+          al = min(255, al * 4 / 3);
+          uint16_t &px = buf[y * 240 + x];
+          px = (al >= 250) ? color : rgb565_blend(px, color, (uint8_t)al);
+          continue;
+        }
         for (int j = 0; j < N; j++) {
           float v = (y + (j + 0.5f) / N - top) * inv - 0.5f;
           int iv = (int)floorf(v); float fv = v - iv;
@@ -3652,7 +3762,7 @@ void tft_draw_pill(GFXcanvas16 *cv, int16_t cx, int16_t cy, const char *txt, uin
 
 uint16_t ui_get_val_color(uint8_t mode_idx, uint16_t def_col) {
   uint8_t idx = g_ui_cfg.modes[mode_idx % UI_MODES_N].val_idx;
-  if (idx == 0) return def_col;
+  if (idx == 0) return (def_col == CLR_RED || def_col == CLR_ORANGE) ? def_col : g_sch.val;   // cảnh báo giữ màu đỏ/cam
   const uint16_t pal[8] = {
     CLR_TEXT, CLR_CYAN, CLR_GREEN, CLR_GOLD, CLR_ORANGE, CLR_PINK, CLR_PURPLE, RGB565(110, 215, 250)
   };
@@ -3661,7 +3771,7 @@ uint16_t ui_get_val_color(uint8_t mode_idx, uint16_t def_col) {
 
 uint16_t ui_get_lbl_color(uint8_t mode_idx, uint16_t def_col) {
   uint8_t idx = g_ui_cfg.modes[mode_idx % UI_MODES_N].lbl_idx;
-  if (idx == 0) return def_col;
+  if (idx == 0) return (def_col == CLR_MUTED) ? g_sch.lbl : def_col;
   const uint16_t pal[6] = {
     CLR_TEXT, CLR_MUTED, CLR_CYAN, CLR_GOLD, CLR_GREEN, CLR_PINK
   };
@@ -3670,24 +3780,49 @@ uint16_t ui_get_lbl_color(uint8_t mode_idx, uint16_t def_col) {
 
 uint16_t ui_get_unit_color(uint8_t mode_idx, uint16_t def_col) {
   uint8_t idx = g_ui_cfg.modes[mode_idx % UI_MODES_N].unit_idx;
-  if (idx == 0) return def_col;
+  if (idx == 0) return g_sch.unit;
   const uint16_t pal[6] = { CLR_TEXT, CLR_MUTED, CLR_CYAN, CLR_GOLD, CLR_GREEN, CLR_PINK };
   return pal[(idx - 1) % 6];
 }
 
 uint16_t ui_get_sub_color(uint8_t mode_idx, uint16_t def_col) {
   uint8_t idx = g_ui_cfg.modes[mode_idx % UI_MODES_N].sub_idx;
-  if (idx == 0) return def_col;
+  if (idx == 0) return (def_col == CLR_MUTED) ? g_sch.sub : def_col;
   const uint16_t pal[6] = { CLR_TEXT, CLR_MUTED, CLR_CYAN, CLR_GOLD, CLR_GREEN, CLR_PINK };
   return pal[(idx - 1) % 6];
 }
 
 // Chữ chú thích: cỡ chọn trong Settings (3..50), tự thu nhỏ nếu vượt dây cung của màn tròn tại độ cao y
+// Chữ nhỏ font 5x7 tích hợp (sắc nét), căn theo tâm dọc cy. align: -1 trái, 0 giữa, 1 phải
+void tft_draw_tiny(GFXcanvas16 *cv, int16_t x, int16_t cy, const char *txt, uint16_t color, int8_t align) {
+  cv->setFont(NULL);
+  cv->setTextSize(1);
+  cv->setTextWrap(false);
+  int16_t bx, by; uint16_t w, h;
+  cv->getTextBounds(txt, 0, 0, &bx, &by, &w, &h);
+  int16_t left = (align < 0) ? x : ((align > 0) ? x - (int16_t)w : x - (int16_t)w / 2);
+  cv->setTextColor(color);
+  cv->setCursor(left - bx, cy - (int16_t)h / 2 - by);
+  cv->print(txt);
+}
+
 void tft_draw_lbl_text(GFXcanvas16 *cv, int16_t cx, int16_t cy, const char *txt, uint8_t pt, uint16_t color) {
   float dy = fabsf((float)cy - 120.0f);
   if (dy > 112.0f) dy = 112.0f;
   int16_t max_w = (int16_t)(2.0f * sqrtf(14400.0f - dy * dy)) - 12;
   if (max_w > 216) max_w = 216;
+  if (pt <= 8) {
+    // Chữ nhỏ: font 5x7 tích hợp như file tham khảo (sắc, nhỏ gọn); từ 9pt trở lên dùng FreeSans
+    cv->setFont(NULL);
+    cv->setTextSize(1);
+    cv->setTextWrap(false);
+    int16_t bx, by; uint16_t w, h;
+    cv->getTextBounds(txt, 0, 0, &bx, &by, &w, &h);
+    cv->setTextColor(color);
+    cv->setCursor(cx - (int16_t)w / 2 - bx, cy - (int16_t)h / 2 - by);
+    cv->print(txt);
+    return;
+  }
   tft_draw_fit_text(cv, cx, cy, txt, pt, false, max_w, color, 0);
 }
 
@@ -3708,6 +3843,16 @@ static const UiMenuTheme MENU_THEMES[7] = {
 };
 static UiMenuColors g_mc;
 
+// v6.4: bg = 7 -> menu Setting lấy màu theo bộ giao diện đang chọn (nền phẳng, đúng màu theme)
+static UiMenuTheme g_mtheme_dyn;
+static const UiMenuTheme &ui_mtheme() {
+  if ((g_menu.bg % 8) < 7) return MENU_THEMES[g_menu.bg % 8];
+  const uint16_t c = g_sch.bg;
+  const uint8_t r = ((c >> 11) & 0x1F) << 3, g = ((c >> 5) & 0x3F) << 2, b = (c & 0x1F) << 3;
+  g_mtheme_dyn = { {r, g, b}, {r, g, b}, g_sch.card, g_sch.grid, g_sch.text, g_sch.lbl, g_sch.pill };
+  return g_mtheme_dyn;
+}
+
 uint8_t ui_luma(uint16_t c) {
   uint16_t r = ((c >> 11) & 0x1F) << 3, g = ((c >> 5) & 0x3F) << 2, b = (c & 0x1F) << 3;
   return (uint8_t)((r * 30 + g * 59 + b * 11) / 100);
@@ -3715,11 +3860,11 @@ uint8_t ui_luma(uint16_t c) {
 
 // Tính bảng màu menu theo lựa chọn; màu nào quá giống nền thì tự đổi về màu an toàn để luôn đọc được
 void ui_menu_colors() {
-  const UiMenuTheme &t = MENU_THEMES[g_menu.bg % 7];
-  const bool light = (g_menu.bg == 5);
+  const UiMenuTheme &t = ui_mtheme();
+  const bool light = (g_menu.bg == 5) || (g_menu.bg == 7 && kSchemeLight[g_ui_cfg.preset & 7]);
   g_pal = light ? PAL_LIGHT : PAL_DARK;
   static const uint16_t text_pal[7] = { 0xFFFF, RGB565(255, 230, 80), RGB565(80, 240, 255), RGB565(130, 255, 140),
-                                        RGB565(255, 170, 60), RGB565(255, 140, 210), 0x0000 };
+                                        RGB565(255, 170, 60), RGB565(255, 140, 210), RGB565(200, 205, 212) };
   static const uint16_t hl_pal[6]   = { RGB565(0, 230, 255), RGB565(255, 200, 30), RGB565(80, 240, 110),
                                         RGB565(255, 110, 190), RGB565(255, 140, 40), RGB565(180, 110, 255) };
   g_mc.card = t.card;
@@ -3728,15 +3873,17 @@ void ui_menu_colors() {
   g_mc.text = (g_menu.text == 0) ? t.text : text_pal[(g_menu.text - 1) % 7];
   if (abs((int)ui_luma(g_mc.text) - (int)ui_luma(t.card)) < 60) g_mc.text = t.text;
   g_mc.sub  = (g_menu.text == 0) ? t.sub : g_mc.text;
-  g_mc.sel_text = (ui_luma(g_mc.hl) > 120) ? 0x0000 : 0xFFFF;
   uint16_t bg_top = RGB565(t.top[0], t.top[1], t.top[2]);
   g_mc.title = (abs((int)ui_luma(g_mc.hl) - (int)ui_luma(bg_top)) < 60) ? g_mc.text : g_mc.hl;
+  // v6.3: chữ trên thanh chọn luôn TRẮNG; thanh chọn sáng quá thì làm đậm lại để chữ trắng vẫn rõ
+  g_mc.sel_text = 0xFFFF;
+  if (ui_luma(g_mc.hl) > 105 && !light) g_mc.hl = rgb565_blend(g_mc.hl, 0x0000, 118);
   g_mc.good = light ? RGB565(0, 125, 55) : RGB565(120, 255, 150);
   g_mc.bad  = light ? RGB565(200, 20, 20) : RGB565(255, 120, 110);
 }
 
 uint16_t ui_menu_bg_color(int16_t y) {
-  const UiMenuTheme &t = MENU_THEMES[g_menu.bg % 7];
+  const UiMenuTheme &t = ui_mtheme();
   uint8_t c[3];
   for (uint8_t i = 0; i < 3; i++) c[i] = (uint8_t)(t.top[i] + ((int)t.bot[i] - (int)t.top[i]) * y / 239);
   return RGB565(c[0], c[1], c[2]);
@@ -3745,14 +3892,14 @@ uint16_t ui_menu_bg_color(int16_t y) {
 // Nền gradient có dither (không bị sọc màu) cho dải hàng [y0, y1)
 void ui_menu_bg(GFXcanvas16 *cv, int16_t y0, int16_t y1) {
   static const uint8_t bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
-  const UiMenuTheme &t = MENU_THEMES[g_menu.bg % 7];
+  const UiMenuTheme &t = ui_mtheme();
   uint16_t *buf = cv->getBuffer();
   for (int16_t y = y0; y < y1; y++) {
     int base[3];
     for (uint8_t i = 0; i < 3; i++) base[i] = t.top[i] + ((int)t.bot[i] - (int)t.top[i]) * y / 239;
     uint16_t pat[4];
     for (uint8_t x = 0; x < 4; x++) {
-      uint8_t d = (g_menu.bg == 6) ? 0 : bayer[(y & 3) * 4 + x];
+      uint8_t d = (g_menu.bg == 6 || g_menu.bg == 7) ? 0 : bayer[(y & 3) * 4 + x];
       pat[x] = RGB565(min(255, base[0] + d / 2), min(255, base[1] + d / 4), min(255, base[2] + d / 2));
     }
     uint16_t *row = buf + (int32_t)y * 240;
@@ -3967,9 +4114,10 @@ void ui_draw_title(GFXcanvas16 *cv, int16_t cy, const char *name, uint8_t m, uin
                                     RGB565(160, 90, 240) };
   uint8_t fi = g_title_fg[m % UI_MODES_N], bi = g_title_bg[m % UI_MODES_N];
   const bool no_bg = (bi == 1);
-  uint16_t fill = (bi >= 2) ? pal[(bi - 2) % 10] : accent;
-  uint16_t fg = (fi >= 1) ? pal[(fi - 1) % 10] : (no_bg ? accent : ((ui_luma(fill) > 110) ? 0x0000 : 0xFFFF));
-  if (!no_bg && fg == fill) fg = (ui_luma(fill) > 110) ? 0x0000 : 0xFFFF;   // chữ trùng màu nền => tự đổi cho đọc được
+  uint16_t fill = (bi >= 2) ? pal[(bi - 2) % 10] : g_sch.pill;
+  // v6.3: chữ trên nền màu luôn TRẮNG (nền pill của theme đã làm đậm), không dùng chữ đen
+  uint16_t fg = (fi >= 1) ? pal[(fi - 1) % 10] : (no_bg ? accent : 0xFFFF);
+  if (!no_bg && fg == fill) fg = 0xFFFF;   // chữ trùng màu nền => đổi sang trắng cho đọc được
   if (no_bg) tft_draw_fit_text(cv, 120, cy, name, g_ui_cfg.sz_title, true, 152, fg, 0);
   else       tft_draw_pill(cv, 120, cy, name, fill, fg, 19, 166, g_ui_cfg.sz_title);
 }
@@ -3978,10 +4126,12 @@ void tft_draw_background(GFXcanvas16 *cv, uint16_t accent, bool draw_card, uint8
   uint8_t th   = g_ui_cfg.modes[mode_idx % UI_MODES_N].bg_idx;
   uint8_t card = g_ui_cfg.modes[mode_idx % UI_MODES_N].card_idx;
   g_ui_cur_mode_idx = mode_idx % UI_MODES_N;
-  g_pal = (th == 7) ? PAL_LIGHT : PAL_DARK;   // bảng màu chữ theo nền sáng/tối => luôn đủ tương phản
+  g_sch_light = (th == 7) || kSchemeLight[g_ui_cfg.preset & 7];
+  g_pal = g_sch_light ? PAL_LIGHT : PAL_DARK;   // bảng màu chữ theo nền sáng/tối => luôn đủ tương phản
+  if (!g_sch_light) { g_pal.text = g_sch.text; g_pal.muted = g_sch.muted; }
 
   if (th == 0) {
-    cv->fillScreen(0x0000);
+    cv->fillScreen(g_sch.bg);   // nền theo bộ giao diện đang chọn
   } else if (th == 7) {
     cv->fillScreen(RGB565(236, 241, 246));
   } else if (th == 1) {
@@ -4008,26 +4158,8 @@ void tft_draw_background(GFXcanvas16 *cv, uint16_t accent, bool draw_card, uint8
     };
     cv->fillScreen(solid_cols[(th - 2) % 5]);
   }
-
-  // Nền khu vực hiển thị giá trị đo (có thể tắt hoàn toàn hoặc bật kính mờ / màu riêng)
-  if (draw_card && card > 0) {
-    if (card == 1) {
-      uint16_t glass_fill = rgb565_blend(0x0000, accent, 26);
-      uint16_t glass_edge = rgb565_blend(0x0000, accent, 80);
-      cv->fillRoundRect(16, 46, 208, 86, 14, glass_fill);
-      cv->drawRoundRect(16, 46, 208, 86, 14, glass_edge);
-    } else {
-      const uint16_t c_cols[5] = {
-        RGB565(12, 16, 24), // 2: Tối
-        RGB565(8, 34, 66),  // 3: Xanh
-        RGB565(8, 52, 28),  // 4: Lục
-        RGB565(48, 18, 76), // 5: Tím
-        RGB565(68, 14, 22)  // 6: Đỏ
-      };
-      cv->fillRoundRect(16, 46, 208, 86, 14, c_cols[(card - 2) % 5]);
-      cv->drawRoundRect(16, 46, 208, 86, 14, rgb565_blend(0x0000, accent, 100));
-    }
-  }
+  // v6.3: đã bỏ "Khung số" (nền khu vực giá trị đo); tham số draw_card / card không còn tác dụng
+  (void)card; (void)draw_card;
 }
 
 void tft_draw_value_unit_gfx(GFXcanvas16 *cv, int16_t cx, int16_t cy, const char *val, const char *unit, uint16_t val_col, uint16_t unit_col) {
@@ -4061,7 +4193,7 @@ void tft_draw_value_unit_gfx(GFXcanvas16 *cv, int16_t cx, int16_t cy, const char
     }
     gap = (uw > 0) ? 6 : 0;
     total_w = vw + gap + uw;
-    if (total_w <= 190 || pt <= FONT_PT_MIN) break;
+    if (total_w <= 196 || pt <= FONT_PT_MIN) break;
     pt--;
   }
 
@@ -4178,6 +4310,44 @@ void tft_play_mode_transition(GFXcanvas16 *cv, SystemState prev_state, SystemSta
   g_fade_start_ms = millis();       // màn mới sẽ fade-in
 }
 
+// v6.3: đoạn thẳng dày 2px (cho ký hiệu linh kiện)
+static void ui_ln(GFXcanvas16 *cv, int16_t x0, int16_t y0, int16_t x1, int16_t y1, uint16_t c) {
+  cv->drawLine(x0, y0, x1, y1, c);
+  if (abs(x1 - x0) >= abs(y1 - y0)) cv->drawLine(x0, y0 + 1, x1, y1 + 1, c);
+  else                              cv->drawLine(x0 + 1, y0, x1 + 1, y1, c);
+}
+
+// Ký hiệu FET đầy đủ, tâm (cx, cy), kéo dài khoảng x -26..+30, y -24..+24.
+// kind: 0 = MOSFET (kênh 3 đoạn + mũi tên + diode thân), 1 = JFET (kênh liền, mũi tên ở gate), 2 = IGBT
+// p: kênh P (mũi tên ngược). Chân D/C ở trên, S/E ở dưới, G bên trái.
+static void ui_draw_fet_symbol(GFXcanvas16 *cv, int16_t cx, int16_t cy, uint8_t kind, bool p, uint16_t c) {
+  auto L = [&](int a, int b, int d, int e) { ui_ln(cv, cx + a, cy + b, cx + d, cy + e, c); };
+  if (kind == 0) {
+    L(-26, 0, -12, 0);  L(-12, -14, -12, 14);                          // gate + tấm gate
+    L(-7, -16, -7, -8); L(-7, -4, -7, 4); L(-7, 8, -7, 16);            // kênh 3 đoạn: D, thân, S
+    L(-7, -12, 12, -12); L(12, -12, 12, -24);                          // drain
+    L(-7, 12, 12, 12);   L(12, 12, 12, 24);                            // source
+    L(-7, 0, 12, 0);     L(12, 0, 12, 12);                             // thân nối source
+    if (!p) cv->fillTriangle(cx - 7, cy, cx + 2, cy - 4, cx + 2, cy + 4, c);   // N: mũi tên vào kênh
+    else    cv->fillTriangle(cx + 3, cy, cx - 6, cy - 4, cx - 6, cy + 4, c);   // P: mũi tên ra khỏi kênh
+    L(22, -12, 22, 12); L(12, -12, 22, -12); L(12, 12, 22, 12);       // diode thân
+    cv->fillTriangle(cx + 22, cy - 4, cx + 16, cy + 4, cx + 28, cy + 4, c);
+    L(16, 4, 28, 4);
+  } else if (kind == 1) {
+    L(-26, 0, -4, 0);   L(-4, -16, -4, 16);                            // gate nối thẳng vào kênh liền
+    L(-4, -12, 14, -12); L(14, -12, 14, -24);
+    L(-4, 12, 14, 12);   L(14, 12, 14, 24);
+    if (!p) cv->fillTriangle(cx - 4, cy, cx - 13, cy - 4, cx - 13, cy + 4, c);  // N: mũi tên vào kênh
+    else    cv->fillTriangle(cx - 14, cy, cx - 5, cy - 4, cx - 5, cy + 4, c);   // P: mũi tên ra
+  } else {
+    L(-26, 0, -12, 0);  L(-12, -14, -12, 14);                          // gate cách ly
+    L(-6, -16, -6, 16);                                                // vùng nền (collector - emitter)
+    L(-6, -10, 12, -18); L(12, -18, 12, -24);                          // collector
+    L(-6, 10, 12, 18);   L(12, 18, 12, 24);                            // emitter
+    cv->fillTriangle(cx + 12, cy + 18, cx + 4, cy + 17, cx + 8, cy + 10, c);   // mũi tên emitter
+  }
+}
+
 void Task_Display(void *pvParameters) {
   MeasureResult res;
   memset(&res, 0, sizeof(MeasureResult));
@@ -4209,6 +4379,9 @@ void Task_Display(void *pvParameters) {
       else if (g_current_ui_mode == UI_SCOPE_CAL) th_id = 4;
       else if (g_current_ui_mode == UI_CALIBRATION || g_current_ui_mode == UI_CALIB_EDIT) th_id = 7;
       g_theme = UI_THEMES[th_id];
+      // v6.3: bộ giao diện đang chọn quyết định nền / lưới / màu nhấn cho mọi chế độ (trừ cảnh báo tắt máy)
+      g_sch = ui_scheme_get(g_ui_cfg.preset);
+      if (th_id != 8) { g_theme.card = g_sch.card; g_theme.grid = g_sch.grid; g_theme.accent = g_sch.accent; }
     }
 
     if (res.shutting_down) {
@@ -4300,10 +4473,10 @@ void Task_Display(void *pvParameters) {
 
     if (g_current_ui_mode == UI_MENU_STYLE) {
       ui_menu_colors();
-      const char* bg_n[7]   = { TR("Xanh bien", "Ocean"), TR("Hoang hon", "Sunset"), TR("Ngoc luc", "Emerald"), TR("Tim", "Violet"),
-                                TR("Xam khoi", "Smoke"), TR("Sang", "Light"), TR("Den", "Black") };
+      const char* bg_n[8]   = { TR("Xanh bien", "Ocean"), TR("Hoang hon", "Sunset"), TR("Ngoc luc", "Emerald"), TR("Tim", "Violet"),
+                                TR("Xam khoi", "Smoke"), TR("Sang", "Light"), TR("Den", "Black"), TR("Theo theme", "Theme") };
       const char* tc_n[8]   = { TR("Tu dong", "Auto"), TR("Trang", "White"), TR("Vang", "Yellow"), "Cyan", TR("Xanh la", "Green"),
-                                TR("Cam", "Orange"), TR("Hong", "Pink"), TR("Den", "Black") };
+                                TR("Cam", "Orange"), TR("Hong", "Pink"), TR("Xam", "Gray") };
       const char* hl_n[7]   = { TR("Tu dong", "Auto"), "Cyan", TR("Vang", "Gold"), TR("Xanh la", "Green"), TR("Hong", "Pink"),
                                 TR("Cam", "Orange"), TR("Tim", "Purple") };
       const char* font_n[3] = { "Sans", "Mono", "Serif" };
@@ -4320,7 +4493,7 @@ void Task_Display(void *pvParameters) {
         { TR("Mac dinh", "Defaults"),   "", CLR_RED },
         { TR("Thoat", "Back"),          "", CLR_MUTED }
       };
-      snprintf(it[0].value, 20, "%s", bg_n[g_menu.bg % 7]);
+      snprintf(it[0].value, 20, "%s", bg_n[g_menu.bg % 8]);
       snprintf(it[1].value, 20, "%s", tc_n[g_menu.text % 8]);
       snprintf(it[2].value, 20, "%s", hl_n[g_menu.hl % 7]);
       snprintf(it[3].value, 20, "%u", g_menu.size);
@@ -4342,58 +4515,54 @@ void Task_Display(void *pvParameters) {
       uint8_t em = g_ui_edit_mode % UI_MODES_N;
       ui_menu_colors();
 
-      const char* preset_n[5] = { TR("Den co dien", "Classic"), TR("Xanh dam", "Dark blue"), TR("Than chi", "Graphite"), TR("Sang", "Light"), TR("Tuy chinh", "Custom") };
+      const char* preset_n[8] = { TR("Den co dien", "Classic"), TR("Xanh dem", "Night blue"), TR("Xam than", "Charcoal"), TR("Sang ngoai nang", "Daylight"),
+                                  TR("Xanh luc dem", "Night green"), TR("Ho phach", "Amber"), TR("Tim than", "Purple"), TR("Trang xanh bien", "White blue") };
       const char* mode_n[7]   = { TR("Dien ap", "Voltage"), TR("Dien tro", "Resistor"), TR("Cuon cam", "Inductor"), "Transistor", "Scope", TR("Nhiet do", "Temp"), TR("Tu-Diode", "Cap-Diode") };
-      const char* bg_n[8]     = { TR("Den OLED", "OLED black"), TR("Kinh mo", "Glass"), TR("Xanh dam", "Navy"), TR("Tim than", "Violet"), TR("Xanh reu", "Forest"), TR("Do do", "Ruby"), TR("Xam dam", "Slate"), TR("Sang", "Light") };
+      const char* bg_n[8]     = { TR("Theo theme", "Theme"), TR("Kinh mo", "Glass"), TR("Xanh dam", "Navy"), TR("Tim than", "Violet"), TR("Xanh reu", "Forest"), TR("Do do", "Ruby"), TR("Xam dam", "Slate"), TR("Sang", "Light") };
       const char* cd_n[7]     = { TR("Khong", "None"), TR("Kinh mo", "Glass"), TR("Toi", "Dark"), TR("Xanh", "Navy"), TR("Luc", "Green"), TR("Tim", "Purple"), TR("Do", "Ruby") };
       const char* vc_n[9]     = { TR("Tu dong", "Auto"), TR("Trang", "White"), "Cyan", TR("Luc", "Green"), TR("Vang", "Gold"), TR("Cam", "Orange"), TR("Hong", "Pink"), TR("Tim", "Purple"), TR("Xanh nhat", "Sky") };
       const char* lc_n[7]     = { TR("Tu dong", "Auto"), TR("Trang", "White"), TR("Xam", "Gray"), "Cyan", TR("Vang", "Gold"), TR("Luc", "Green"), TR("Hong", "Pink") };
       const char* fs_n[3]     = { "Sans", "Mono", "Serif" };
 
       UiListItem it[UI_ROWS_N] = {
-        { "Theme",                              "", CLR_PINK },
-        { TR("Che do", "Mode"),                 "", UI_THEMES[mode_theme(em)].accent },
-        { TR("Mau nen", "Background"),          "", CLR_CYAN },
-        { TR("Khung so", "Value card"),         "", CLR_SKY },
+        { TR("Bo mau", "Theme"),                "", CLR_PINK },
         { TR("Mau so", "Value color"),          "", CLR_GOLD },
         { TR("Mau don vi", "Unit color"),       "", CLR_ORANGE },
-        { TR("Mau nhan", "Label color"),   "", CLR_GREEN },
+        { TR("Mau nhan", "Label color"),        "", CLR_GREEN },
         { TR("Mau phu", "Info color"),          "", CLR_LIME },
         { TR("Kieu font", "Font"),              "", CLR_PURPLE },
         { TR("Co so do", "Value size"),         "", CLR_AMBER },
         { TR("Co tieu de", "Title size"),       "", CLR_PINK },
-        { TR("Mau tieu de", "Title color"),     "", CLR_SKY },
-        { TR("Nen tieu de", "Title fill"),      "", CLR_LIME },
         { TR("Co nhan", "Label size"),          "", CLR_CYAN },
         { TR("Co chu phu", "Info size"),        "", CLR_GOLD },
+        { TR("Nen tieu de", "Title bg"),        "", CLR_ORANGE },
+        { TR("Chu tieu de", "Title text"),      "", CLR_GREEN },
         { TR("Mac dinh", "Defaults"),           "", CLR_RED },
         { TR("Thoat", "Back"),                  "", CLR_MUTED }
       };
       const ModeColorCfg &mc = g_ui_cfg.modes[em];
-      snprintf(it[0].value, 20, "%s", preset_n[g_ui_cfg.preset % 5]);
-      snprintf(it[1].value, 20, "%s", mode_n[em]);
-      snprintf(it[2].value, 20, "%s", bg_n[mc.bg_idx % 8]);
-      snprintf(it[3].value, 20, "%s", cd_n[mc.card_idx % 7]);
-      snprintf(it[4].value, 20, "%s", vc_n[mc.val_idx % 9]);
-      snprintf(it[5].value, 20, "%s", lc_n[mc.unit_idx % 7]);
-      snprintf(it[6].value, 20, "%s", lc_n[mc.lbl_idx % 7]);
-      snprintf(it[7].value, 20, "%s", lc_n[mc.sub_idx % 7]);
-      snprintf(it[8].value, 20, "%s", fs_n[g_ui_cfg.font_style % 3]);
-      snprintf(it[9].value, 20, "%u", g_ui_cfg.sz_val);
-      snprintf(it[10].value, 20, "%u", g_ui_cfg.sz_title);
-      const char* tt_n[10] = { TR("Den", "Black"), TR("Trang", "White"), "Cyan", TR("Luc", "Green"), TR("Vang", "Gold"),
-                               TR("Cam", "Orange"), TR("Hong", "Pink"), TR("Do", "Red"), TR("Xanh duong", "Blue"), TR("Tim", "Purple") };
-      const uint8_t tf = g_title_fg[em] % TITLE_FG_N, tb = g_title_bg[em] % TITLE_BG_N;
-      snprintf(it[11].value, 20, "%s", tf ? tt_n[tf - 1] : TR("Tu dong", "Auto"));
-      snprintf(it[12].value, 20, "%s", (tb == 0) ? TR("Theo mode", "Mode color") : (tb == 1) ? TR("Khong nen", "None") : tt_n[tb - 2]);
-      snprintf(it[13].value, 20, "%u", g_ui_cfg.sz_lbl);
-      snprintf(it[14].value, 20, "%u", g_ui_cfg.sz_sub);
+      snprintf(it[0].value, 20, "%s", preset_n[g_ui_cfg.preset % 8]);
+      snprintf(it[1].value, 20, "%s", vc_n[mc.val_idx % 9]);
+      snprintf(it[2].value, 20, "%s", lc_n[mc.unit_idx % 7]);
+      snprintf(it[3].value, 20, "%s", lc_n[mc.lbl_idx % 7]);
+      snprintf(it[4].value, 20, "%s", lc_n[mc.sub_idx % 7]);
+      snprintf(it[5].value, 20, "%s", fs_n[g_ui_cfg.font_style % 3]);
+      snprintf(it[6].value, 20, "%u", g_ui_cfg.sz_val);
+      snprintf(it[7].value, 20, "%u", g_ui_cfg.sz_title);
+      snprintf(it[8].value, 20, "%u", g_ui_cfg.sz_lbl);
+      snprintf(it[9].value, 20, "%u", g_ui_cfg.sz_sub);
+      {
+        const char* tn[10] = { TR("Den", "Black"), TR("Trang", "White"), "Cyan", TR("Luc", "Green"), TR("Vang", "Gold"), TR("Cam", "Orange"), TR("Hong", "Pink"), TR("Do", "Red"), TR("Xanh duong", "Blue"), TR("Tim", "Purple") };
+        uint8_t tb = g_title_bg[em % UI_MODES_N], tf = g_title_fg[em % UI_MODES_N];
+        snprintf(it[10].value, 20, "%s", tb == 0 ? TR("Theo bo mau", "Theme") : (tb == 1 ? TR("Khong nen", "None") : tn[(tb - 2) % 10]));
+        snprintf(it[11].value, 20, "%s", tf == 0 ? TR("Tu dong", "Auto") : tn[(tf - 1) % 10]);
+      }
 
       if (g_ui_editing && g_ui_menu_idx < UI_EDIT_N) {
         // ===== MÀN XEM TRƯỚC TRỰC TIẾP: mọi thay đổi hiện ngay =====
         ui_anim_enter(31);
         tft_draw_background(cv, UI_THEMES[mode_theme(em)].accent, true, em);
-        uint16_t acc = UI_THEMES[mode_theme(em)].accent;
+        uint16_t acc = g_sch.accent;
         ui_draw_title(cv, 32, mode_n[em], em, acc);
         tft_draw_value_unit_gfx(cv, 120, 90, "12.34", "V", ui_get_val_color(em, CLR_GREEN), acc);
         tft_draw_lbl_text(cv, 120, 126, TR("THANG DO +-50V", "RANGE +-50V"), g_ui_cfg.sz_lbl, ui_get_lbl_color(em, CLR_MUTED));
@@ -4403,7 +4572,7 @@ void Task_Display(void *pvParameters) {
         snprintf(vb, sizeof(vb), "<  %s  >", it[g_ui_menu_idx].value);
         ui_raised(cv, 30, 164, 180, 28, 12, g_mc.hl, 0xFFFF, 4);
         ui_mtext(cv, 120, 178, vb, 9, true, 168, g_mc.sel_text);
-        tft_draw_fit_text(cv, 120, 208, it[g_ui_menu_idx].label, 9, false, 140, (mc.bg_idx == 7) ? RGB565(40, 55, 80) : RGB565(200, 215, 225), 0);
+        tft_draw_fit_text(cv, 120, 208, it[g_ui_menu_idx].label, 9, false, 140, RGB565(200, 215, 225), 0);
         tft_push_canvas(cv);
         continue;
       }
@@ -4614,7 +4783,7 @@ void Task_Display(void *pvParameters) {
       ui_mtext(cv, 120, 217, TR("Giu:Luu 2x:Ra", "Hold:OK 2x:Exit"), ui_npt(9), false, 130, g_mc.sub);
 
       if (millis() - g_calib_saved_msg_ms < 1500) {
-        tft_draw_pill(cv, 120, gy + gh / 2, TR("DA LUU!", "SAVED!"), CLR_GREEN, 0x0000, 26, 180);
+        tft_draw_pill(cv, 120, gy + gh / 2, TR("DA LUU!", "SAVED!"), RGB565(20, 120, 60), 0xFFFF, 26, 180);
       } else if (g_scope_cal_err_ms != 0 && millis() - g_scope_cal_err_ms < 1500) {
         tft_draw_pill(cv, 120, gy + gh / 2, TR("LOI: KIEM TRA CAL", "CHECK CAL WIRE"), CLR_RED, 0xFFFF, 26, 190);
       }
@@ -4650,13 +4819,14 @@ void Task_Display(void *pvParameters) {
     // 1. Pin trên đỉnh tròn (y = 8..18)
     bool bat_blink_on = !res.low_battery || ((millis() / 350) % 2);
     uint16_t bat_col = res.low_battery ? CLR_RED : (res.bat_percent < 40 ? CLR_AMBER : CLR_GREEN);
-    cv->drawRoundRect(92, 8, 20, 10, 2, res.low_battery ? CLR_RED : CLR_MUTED);
-    cv->fillRect(112, 11, 2, 4, res.low_battery ? CLR_RED : CLR_MUTED);
-    int16_t bat_w = (int16_t)((16 * res.bat_percent) / 100);
-    if (bat_w > 0 && bat_blink_on) cv->fillRect(94, 10, bat_w, 6, bat_col);
+    // v6.2: pin nhỏ gọn (14x7) + chữ % cỡ 7, cả cụm căn giữa đỉnh màn hình
+    cv->drawRoundRect(100, 10, 14, 7, 1, res.low_battery ? CLR_RED : CLR_MUTED);
+    cv->fillRect(114, 12, 2, 3, res.low_battery ? CLR_RED : CLR_MUTED);
+    int16_t bat_w = (int16_t)((10 * res.bat_percent) / 100);
+    if (bat_w > 0 && bat_blink_on) cv->fillRect(102, 12, bat_w, 3, bat_col);
     if (bat_blink_on) {
       snprintf(buf, sizeof(buf), "%d%%", res.bat_percent);
-      tft_draw_fit_text(cv, 119, 13, buf, 9, false, 44, res.low_battery ? CLR_RED : CLR_TEXT, -1);
+      tft_draw_fit_text(cv, 119, 14, buf, 7, false, 30, res.low_battery ? CLR_RED : CLR_TEXT, -1);
     }
 
     // 2. Tên chế độ: dạng mini-pill
@@ -4868,21 +5038,29 @@ void Task_Display(void *pvParameters) {
       }
 
       case STATE_OSCILLOSCOPE: {
-        const int16_t gx = 22, gy = 53, gw = SCOPE_DISPLAY_WIDTH, gh = 96;
+        // v6.2: khung sóng to hơn (196x120, 6 ô dọc x 20px), các nút phía dưới nhỏ lại; Vpp/Hz nằm trong khung
+        const int16_t gx = 22, gy = 49, gw = SCOPE_DISPLAY_WIDTH, gh = SCOPE_H;
         cv->fillRoundRect(gx, gy, gw, gh, 4, CLR_CARD);
-        for (int16_t i = 1; i < 4; i++) {
-          cv->drawFastVLine(gx + i * (gw / 4), gy + 2, gh - 4, CLR_GRID);
-          cv->drawFastHLine(gx + 2, gy + i * (gh / 4), gw - 4, (i == 2) ? CLR_MUTED : CLR_GRID);
+        for (int16_t i = 1; i < 4; i++) cv->drawFastVLine(gx + i * (gw / 4), gy + 2, gh - 4, CLR_GRID);
+        for (int16_t i = 1; i < 6; i++) cv->drawFastHLine(gx + 2, gy + i * 20, gw - 4, (i == 3) ? CLR_MUTED : CLR_GRID);
+        // Vạch chia nhỏ trên trục giữa (5 vạch/ô) như máy sóng thật
+        for (int16_t i = 1; i < 30; i++) {
+          if (i % 5 == 0) continue;
+          cv->drawFastHLine(gx + gw / 2 - 2, gy + i * 4, 5, CLR_MUTED);
+        }
+        for (int16_t i = 1; i < 20; i++) {
+          if (i % 5 == 0) continue;
+          cv->drawFastVLine(gx + (i * gw) / 20, gy + gh / 2 - 2, 5, CLR_MUTED);
         }
         uint8_t v_idx = (res.scope_volt_idx < VOLT_DIV_N) ? res.scope_volt_idx : 0;
-        uint8_t v_eff = (res.scope_vdiv_eff < VOLT_DIV_N) ? res.scope_vdiv_eff : 0;
         uint8_t t_idx = (res.timebase_idx < 7) ? res.timebase_idx : 0;
-        // Sóng dùng đúng hệ tọa độ lưới: 24 px = 1 div (AUTO: tự căn giữa; chỉnh tay: 0V ở giữa)
         const int16_t y_max = gy + gh - 3;
         const int16_t zy = res.scope_zero_y;
         const bool zero_in = (zy >= 2 && zy <= gh - 3);
-        if (zero_in && zy != 48) {
-          for (int16_t x = gx + 2; x < gx + gw - 2; x += 6) cv->drawFastHLine(x, gy + zy, 3, CLR_TEXT);
+        if (zero_in) {
+          if (zy != gh / 2) for (int16_t x = gx + 2; x < gx + gw - 2; x += 6) cv->drawFastHLine(x, gy + zy, 3, CLR_TEXT);
+          // Mũi tên đánh dấu mức 0V (GND) ở mép trái, như máy sóng thật
+          cv->fillTriangle(gx + 1, gy + zy - 4, gx + 1, gy + zy + 4, gx + 8, gy + zy, CLR_TEXT);
         }
         for (uint8_t x = 0; x < SCOPE_DISPLAY_WIDTH - 1; x++) {
           int16_t y1 = constrain(gy + res.wave_data[x], gy + 1, y_max);
@@ -4891,41 +5069,43 @@ void Task_Display(void *pvParameters) {
           cv->drawLine(gx + x, y1 + 1, gx + x + 1, y2 + 1, CLR_GOLD);
         }
         cv->drawRoundRect(gx, gy, gw, gh, 4, g_theme.grid);
-        // Chữ nhỏ trong khung: thang V/div đang dùng, điện áp trung bình, vị trí 0V
-        if (v_eff > 0) {
-          snprintf(buf, sizeof(buf), "%s/div", VOLT_DIV_LABELS[v_eff]);
-          tft_draw_fit_text(cv, gx + 4, gy + 8, buf, 7, true, 70, CLR_SKY, -1);
-          snprintf(buf, sizeof(buf), "TB %.2fV", res.scope_mean);
-          tft_draw_fit_text(cv, gx + gw - 4, gy + 8, buf, 7, true, 74, CLR_TEXT, 1);
-          int16_t ly = zero_in ? constrain(gy + zy - 7, gy + 20, gy + gh - 8) : ((zy < 2) ? gy + 20 : gy + gh - 8);
-          tft_draw_fit_text(cv, gx + 4, ly, zero_in ? "0V" : ((zy < 2) ? "0V ^" : "0V v"), 7, false, 34, CLR_MUTED, -1);
-        }
 
-        // Hàng 1: Vpp & Tần số
-        if (res.scope_vpp < 10.0f) snprintf(buf, sizeof(buf), "Vpp %.2f", res.scope_vpp);
-        else                       snprintf(buf, sizeof(buf), "Vpp %.1f", res.scope_vpp);
-        tft_draw_fit_text(cv, 22, 161, buf, 9, true, 100, CLR_CYAN, -1);
+        // Chữ trong khung: trên-trái V/div thực (kể cả AUTO), trên-phải tần số; dưới-trái Vpp, dưới-phải điện áp TB
+        char vd[10];
+        fmt_vdiv(vd, sizeof(vd), res.scope_vdiv_val > 0.0f ? res.scope_vdiv_val : 1.0f);
+        snprintf(buf, sizeof(buf), "%s/d", vd);
+        tft_draw_tiny(cv, gx + 12, gy + 9, buf, CLR_SKY, -1);
         if (res.scope_freq >= 1000.0f) snprintf(buf, sizeof(buf), "%.2fkHz", res.scope_freq / 1000.0f);
         else                           snprintf(buf, sizeof(buf), "%.0fHz", res.scope_freq);
-        tft_draw_fit_text(cv, 218, 161, buf, 9, true, 90, CLR_LIME, 1);
+        tft_draw_tiny(cv, gx + gw - 5, gy + 9, buf, CLR_LIME, 1);
+        if (res.scope_vpp < 10.0f) snprintf(buf, sizeof(buf), "Vpp %.2f", res.scope_vpp);
+        else                       snprintf(buf, sizeof(buf), "Vpp %.1f", res.scope_vpp);
+        tft_draw_tiny(cv, gx + 12, gy + gh - 9, buf, CLR_CYAN, -1);
+        snprintf(buf, sizeof(buf), "TB %.2fV", res.scope_mean);
+        tft_draw_tiny(cv, gx + gw - 5, gy + gh - 9, buf, CLR_TEXT, 1);
+        if (!zero_in) {
+          tft_draw_tiny(cv, gx + 12, (zy < 2) ? gy + 24 : gy + gh - 24, (zy < 2) ? "0V ^" : "0V v", CLR_MUTED, -1);
+        }
 
-        // Hàng 2: Volt/div, Time/div & nút CAL
-        char vlbl[12];
+        // Hàng nút: V/div, T/div, POS, CAL (nhỏ gọn)
+        char vlbl[12], plbl[8];
         snprintf(vlbl, sizeof(vlbl), "%s", VOLT_DIV_LABELS[v_idx]);
-        const int16_t   bx[3]   = { 22, 93, 166 };
-        const int16_t   bw3[3]  = { 68, 70, 52 };
-        const uint8_t   bmode[3] = { 1, 0, 3 };
-        const uint16_t  bcol[3] = { CLR_SKY, CLR_AMBER, CLR_GREEN };
-        const char     *btxt[3] = { vlbl, TIME_DIV_LABELS[t_idx], "CAL" };
-        for (uint8_t k = 0; k < 3; k++) {
+        if (res.scope_pos != 0) snprintf(plbl, sizeof(plbl), "%+.1f", (float)res.scope_pos * 0.25f);
+        else                    snprintf(plbl, sizeof(plbl), "POS");
+        const int16_t   bx[4]    = { 30, 80, 130, 168 };
+        const int16_t   bw4[4]   = { 47, 47, 35, 40 };
+        const uint8_t   bmode[4] = { 1, 0, 4, 3 };
+        const uint16_t  bcol[4]  = { CLR_SKY, CLR_AMBER, CLR_PURPLE, CLR_GREEN };
+        const char     *btxt[4]  = { vlbl, TIME_DIV_LABELS[t_idx], plbl, "CAL" };
+        for (uint8_t k = 0; k < 4; k++) {
           bool act = (res.scope_adj_mode == bmode[k]);
-          if (act) cv->fillRoundRect(bx[k], 172, bw3[k], 21, 6, bcol[k]);
-          else     cv->drawRoundRect(bx[k], 172, bw3[k], 21, 6, bcol[k]);
-          tft_draw_fit_text(cv, bx[k] + bw3[k] / 2, 182, btxt[k], 9, true, bw3[k] - 4, act ? 0x0000 : bcol[k], 0);
+          if (act) cv->fillRoundRect(bx[k], 177, bw4[k], 19, 5, g_sch_light ? bcol[k] : g_sch.pill);
+          else     cv->drawRoundRect(bx[k], 177, bw4[k], 19, 5, bcol[k]);
+          tft_draw_tiny(cv, bx[k] + bw4[k] / 2, 187, btxt[k], act ? 0xFFFF : bcol[k], 0);
         }
 
         if (res.scope_hold) {
-          tft_draw_pill(cv, 120, 67, "HOLD", CLR_RED, 0xFFFF, 22, 100);
+          tft_draw_pill(cv, 120, 62, "HOLD", CLR_RED, 0xFFFF, 18, 100);
         }
         break;
       }
@@ -4957,22 +5137,20 @@ void Task_Display(void *pvParameters) {
           tft_draw_fit_text(cv, 120, 143, "2", 12, true, 30, CLR_GOLD, 0);
           tft_draw_fit_text(cv, 156, 143, "3", 12, true, 30, CLR_GREEN, 0);
         } else {
-          int16_t ox = 120, oy = 102; // tâm ký hiệu
-          cv->drawCircle(ox + 2, oy, 28, CLR_GRID);
+          int16_t ox = 120, oy = 88; // tâm ký hiệu (v6.5: đẩy lên trên chữ)
           const uint16_t col_b = CLR_GOLD, col_c = CLR_SKY, col_e = CLR_GREEN;
           if (res.semi_is_fet) {
-            cv->drawFastVLine(ox, oy - 22, 44, sym_col);
-            cv->drawFastHLine(ox - 18, oy, 16, sym_col);
-            cv->drawFastVLine(ox - 18, oy - 14, 28, sym_col);
-            cv->drawFastHLine(ox, oy - 16, 18, sym_col);
-            char pin_d[4]; snprintf(pin_d, 4, "D%d", DISP_PIN(res.semi_pin_c));
-            tft_draw_fit_text(cv, ox + 28, oy - 17, pin_d, 12, true, 40, col_c, -1);
-            cv->drawFastHLine(ox, oy + 10, 18, sym_col);
-            char pin_s[4]; snprintf(pin_s, 4, "S%d", DISP_PIN(res.semi_pin_e));
-            tft_draw_fit_text(cv, ox + 28, oy + 15, pin_s, 12, true, 40, col_e, -1);
+            // v6.3: ký hiệu đầy đủ: MOSFET (kênh 3 đoạn, mũi tên, diode thân), JFET (kênh liền, mũi tên gate), IGBT
+            const bool igbt = (res.semi_kind == SEMI_IGBT), jfet = (res.semi_kind == SEMI_JFET);
+            ui_draw_fet_symbol(cv, ox - 4, oy, igbt ? 2 : (jfet ? 1 : 0), res.semi_is_ptype, sym_col);
+            char pin_d[4]; snprintf(pin_d, 4, "%c%d", igbt ? 'C' : 'D', DISP_PIN(res.semi_pin_c));
+            tft_draw_fit_text(cv, ox + 14, oy - 28, pin_d, 9, true, 40, col_c, -1);
+            char pin_s[4]; snprintf(pin_s, 4, "%c%d", igbt ? 'E' : 'S', DISP_PIN(res.semi_pin_e));
+            tft_draw_fit_text(cv, ox + 14, oy + 28, pin_s, 9, true, 40, col_e, -1);
             char pin_g[4]; snprintf(pin_g, 4, "G%d", DISP_PIN(res.semi_pin_b));
-            tft_draw_fit_text(cv, ox - 24, oy, pin_g, 12, true, 40, col_b, 1);
+            tft_draw_fit_text(cv, ox - 34, oy, pin_g, 9, true, 40, col_b, 1);
           } else {
+            cv->drawCircle(ox + 2, oy, 28, CLR_GRID);
             cv->drawFastVLine(ox - 6, oy - 22, 44, sym_col);
             cv->drawFastHLine(ox - 20, oy, 14, sym_col);
             if (!res.semi_is_ptype) {
@@ -4988,9 +5166,9 @@ void Task_Display(void *pvParameters) {
             snprintf(pb, 4, "B%d", DISP_PIN(res.semi_pin_b));
             snprintf(pc, 4, "C%d", DISP_PIN(res.semi_pin_c));
             snprintf(pe, 4, "E%d", DISP_PIN(res.semi_pin_e));
-            tft_draw_fit_text(cv, ox - 24, oy,      pb, 12, true, 40, col_b, 1);
-            tft_draw_fit_text(cv, ox + 28, oy - 21, pc, 12, true, 40, col_c, -1);
-            tft_draw_fit_text(cv, ox + 28, oy + 23, pe, 12, true, 40, col_e, -1);
+            tft_draw_fit_text(cv, ox - 24, oy,      pb, 9, true, 40, col_b, 1);
+            tft_draw_fit_text(cv, ox + 28, oy - 21, pc, 9, true, 40, col_c, -1);
+            tft_draw_fit_text(cv, ox + 28, oy + 23, pe, 9, true, 40, col_e, -1);
           }
           tft_draw_fit_text(cv, 120, 150, res.semi_result, 12, true, 200, sym_col, 0);
           tft_draw_fit_text(cv, 120, 172, res.semi_info, 9, false, 200, CLR_TEXT, 0);
@@ -5035,9 +5213,9 @@ void Task_Display(void *pvParameters) {
         tft_draw_pill(cv, 120, 204, is_en ? "! HAZARD !" : "! CO DIEN AP !", CLR_RED, 0xFFFF, 19, 170);
       }
     } else if (res.is_hold) {
-      tft_draw_pill(cv, 120, 204, "HOLD", CLR_AMBER, 0x0000, 19, 120);
+      tft_draw_pill(cv, 120, 204, "HOLD", RGB565(176, 112, 0), 0xFFFF, 19, 120);
     } else if (res.is_rel_zero) {
-      tft_draw_pill(cv, 120, 204, TR("TUONG DOI 0", "REL ZERO"), CLR_CYAN, 0x0000, 19, 150);
+      tft_draw_pill(cv, 120, 204, TR("TUONG DOI 0", "REL ZERO"), g_sch.pill, 0xFFFF, 19, 150);
     } else {
       tft_draw_lbl_text(cv, 120, 204, is_en ? "2x:Menu  3x:Off" : "2x:Menu  3x:Tat", g_ui_cfg.sz_sub, ui_get_sub_color(m_idx, CLR_MUTED));
     }
@@ -5067,6 +5245,17 @@ void process_serial_cli() {
   } else if (cmd.equalsIgnoreCase("LOG:ON")) {
     g_serial_log_enabled = true;
     Serial.println("OK: SERIAL_LOG_ON");
+  } else if (cmd.startsWith("THEME:")) {
+    // THEME:0..7 - doi bo giao dien ngay, khong can nap lai
+    int n = cmd.substring(6).toInt();
+    if (n >= 0 && n <= 7) {
+      g_ui_cfg.preset = (uint8_t)n;
+      ui_apply_preset((uint8_t)n);
+      ui_cfg_save_nvs();
+      Serial.printf("OK: THEME=%d\n", n);
+    } else Serial.println("ERR: THEME 0..7");
+  } else if (cmd.equalsIgnoreCase("THEME?")) {
+    Serial.printf("THEME=%u\n", g_ui_cfg.preset);
   } else if (cmd.equalsIgnoreCase("READ") || cmd.equalsIgnoreCase("HELP")) {
     Serial.printf("RAW V=%.3fV | R(d%d)=%.2f | C(d%d)=%.3enF | L=%.3euH\n",
                   g_last_raw_volt, g_last_r_range, g_last_raw_r, g_last_c_range, g_last_raw_c * 1e9f, g_last_raw_l * 1e6f);
@@ -5227,7 +5416,7 @@ void setup() {
     tft_canvas->drawCircle(120, 120, 118, g_mc.edge);
     ui_mtext(tft_canvas, 120, 58, "VOM-S3", 18, true, 170, g_mc.text);
     ui_raised(tft_canvas, 86, 78, 68, 24, 12, g_mc.hl, 0xFFFF, 4);
-    ui_mtext(tft_canvas, 120, 90, "v6.1", 9, true, 60, g_mc.sel_text);
+    ui_mtext(tft_canvas, 120, 90, "v6.3", 9, true, 60, g_mc.sel_text);
     ui_mtext(tft_canvas, 120, 124, "R  C  L  Diode  BJT", 9, true, 200, g_mc.title);
     ui_mtext(tft_canvas, 120, 147, "Scope +-50V", 9, false, 190, g_mc.text);
     ui_mtext(tft_canvas, 120, 170, "MAX6675 Ready", 9, false, 180, g_mc.sub);
