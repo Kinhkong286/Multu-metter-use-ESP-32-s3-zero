@@ -1,4 +1,4 @@
-﻿/**
+/**
  * ============================================================================
  * DỰ ÁN: VOM ĐA NĂNG ESP32-S3-ZERO + MINI SCOPE + ĐO L DÙNG CHUNG 2 QUE ĐO
  * PHẦN CỨNG: Waveshare ESP32-S3-Zero (LDO 3.3V nội) + Boost 5V (qua SS24)
@@ -54,6 +54,10 @@
 #include <esp_sleep.h>
 #include <esp_timer.h>
 #include <math.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include <Update.h>
+#include <nvs_flash.h>
 
 #if !ARDUINO_USB_CDC_ON_BOOT
   #warning "KHUYEN CAO: Hay bat Tools -> USB CDC On Boot: Enabled trong Arduino IDE!"
@@ -174,7 +178,8 @@ enum UiMode {
   UI_THEME_MENU,        // Tùy chỉnh giao diện (Màu sắc từng mode, Cỡ chữ, Kiểu font, Restore Default)
   UI_SCOPE_CAL,         // v5.7: màn hình calib scope có dạng sóng xung chuẩn 1kHz
   UI_MENU_STYLE,        // v5.8: màu nền / màu chữ / cỡ chữ / font / hiệu ứng của phần Setting
-  UI_VOLT_CAL           // v5.9: danh sách 5 điểm calib điện áp
+  UI_VOLT_CAL,          // v5.9: danh sách 5 điểm calib điện áp
+  UI_OTA                // v6.6: cập nhật firmware qua Wi-Fi
 };
 
 struct SystemSettings {
@@ -229,7 +234,8 @@ struct UiMenuColors { uint16_t card, edge, text, sub, hl, sel_text, title, good,
 struct UiListItem { const char *label; char value[20]; uint16_t dot; };
 struct UiAnim { int16_t key; int8_t sel; float sel_from, top_from, top_to; uint32_t t_move, t_open; };
 
-#define SYS_MENU_N   11
+#define SYS_MENU_N   13
+static volatile uint32_t g_wipe_armed_ms = 0;    // v6.6: mục "Xoá sạch" cần nhấn 2 lần trong 4s
 #define MENU_ROWS_N  11
 #define MENU_EDIT_N  9
 // 0 nền, 1 màu chữ, 2 màu chọn, 3 cỡ chữ, 4 cỡ tiêu đề, 5 cỡ chú thích, 6 font, 7 đậm, 8 hiệu ứng (0 = hàng cỡ chữ)
@@ -298,6 +304,7 @@ struct CalibrationData {
   float r_gain_high;      // Hệ số nhân dải 470k
   float c_par_rc;         // Điện dung ký sinh nhánh Que Đo 1-2
   float c_gain_small;     // Hệ số nhân dải tụ nhỏ (100pF - 100nF)
+  float c_gain_22k;       // v6.6: Hệ số tụ dải 22k (~300nF - 30uF)
   float c_gain_large;     // Hệ số nhân dải tụ lớn (> 100nF)
   float c_par_lc;         // Điện dung ký sinh mạch dao động L
   float l_stray;          // Độ tự cảm ký sinh
@@ -808,6 +815,7 @@ void calib_load_defaults() {
   calib.c_par_rc       = 35.0e-12f;
   calib.c_gain_small   = 1.000f;
   calib.c_gain_large   = 1.000f;
+  calib.c_gain_22k     = 1.000f;
   calib.c_par_lc       = 20.0e-12f;
   calib.l_stray        = 0.20e-6f;
   calib.l_gain         = 1.000f;
@@ -831,7 +839,8 @@ void calib_read_nvs() {
   calib.r_gain_high    = prefs.getFloat("rg_hi",  1.000f);
   calib.c_par_rc       = prefs.getFloat("c_prc",  35.0e-12f);
   calib.c_gain_small   = prefs.getFloat("cg_sm",  1.000f);
-  calib.c_gain_large   = prefs.getFloat("cg_lg",  1.000f);
+  calib.c_gain_large   = prefs.getFloat("cg_lg2", 1.000f);   // khoá mới: cách đo dải lớn đã đổi
+  calib.c_gain_22k     = prefs.getFloat("cg_22",  1.000f);
   calib.c_par_lc       = prefs.getFloat("c_plc",  20.0e-12f);
   calib.l_stray        = prefs.getFloat("l_str",  0.20e-6f);
   calib.l_gain         = prefs.getFloat("l_gain", 1.000f);
@@ -857,7 +866,8 @@ void calib_save_nvs() {
   prefs.putFloat("rg_hi",  calib.r_gain_high);
   prefs.putFloat("c_prc",  calib.c_par_rc);
   prefs.putFloat("cg_sm",  calib.c_gain_small);
-  prefs.putFloat("cg_lg",  calib.c_gain_large);
+  prefs.putFloat("cg_lg2", calib.c_gain_large);
+  prefs.putFloat("cg_22",  calib.c_gain_22k);
   prefs.putFloat("c_plc",  calib.c_par_lc);
   prefs.putFloat("l_str",  calib.l_stray);
   prefs.putFloat("l_gain", calib.l_gain);
@@ -1426,14 +1436,16 @@ void measure_res_single_range(uint8_t range_id, float &r_fwd, float &r_rev, bool
   // Điện trở / ngắn mạch thật thì V1, V2 đứng yên -> không phải tụ.
   is_charging_cap = false;
   // v6.2: ngưỡng V2 > 150mV (hở mạch chỉ còn nhiễu ADC vài chục mV nên không còn nhận nhầm là tụ)
-  if (range_id == 0 && v2_f > 150) {
+  // v6.6: tụ ~1uF đã nạp gần xong lúc đọc V2 (còn 25..150mV) -> trước đây bị tính thành điện trở
+  if (range_id == 0 && v2_f > 25) {
     bool short_like = ((v1_f - v2_f) < 100);
     vTaskDelay(pdMS_TO_TICKS(short_like ? 20 : 5));
     int v1_f2 = read_internal_adc_filtered(PIN_QUE1_ADC, 16);
     int v2_f2 = read_internal_adc_filtered(PIN_QUE2_ADC, 16);
     int thr = short_like ? 30 : 60;
     bool decaying = ((v2_f - v2_f2) > 40) && (v2_f2 < (v2_f * 6) / 10);   // dòng nạp tụ tắt dần
-    if (abs(v2_f2 - v2_f) > thr || abs(v1_f2 - v1_f) > thr || decaying) {
+    bool tail = ((v2_f - v2_f2) > 20) && (v2_f2 < (v2_f * 6) / 10);
+    if (tail || (v2_f > 150 && (abs(v2_f2 - v2_f) > thr || abs(v1_f2 - v1_f) > thr || decaying))) {
       is_charging_cap = true;
       que_do_set_all_hiz();
       r_fwd = 9999999.0f;
@@ -1540,10 +1552,52 @@ bool measure_diode_confirmed(float &vf_volts, char *dir_str) {
   return true;
 }
 
-// Đo tụ điện: Tụ nhỏ (< 10ms) lấy trung vị 3 mẫu để chống nhiễu;
-// Tụ vừa dùng bước 150us ở đoạn đầu để không bị lượng tử 1ms; Tụ lớn nhường CPU theo lát 1ms
+// v6.6: xả HẾT tụ trước khi đo. false = không xả được (có nguồn áp ngoài, tụ quá lớn) hoặc người dùng bấm nút.
+static bool cap_discharge_full(uint32_t max_ms) {
+  que_do_set_all_hiz();
+  pinMode(PIN_RLOW_QUE1, OUTPUT); digitalWrite(PIN_RLOW_QUE1, LOW);
+  pinMode(PIN_RLOW_QUE2, OUTPUT); digitalWrite(PIN_RLOW_QUE2, LOW);
+  const uint32_t t0 = millis();
+  uint32_t ref_t = t0;
+  int ref_mv = 100000;
+  bool ok = false;
+  for (;;) {
+    int v = max(read_internal_adc_filtered(PIN_QUE1_ADC, 8), read_internal_adc_filtered(PIN_QUE2_ADC, 8));
+    if (v <= 15) { ok = true; break; }
+    uint32_t now = millis();
+    if (now - ref_t >= 700) {                       // sau 700ms mà áp không giảm >= 5% -> không phải điện tích tụ
+      if (v > ref_mv - max(5, ref_mv / 20)) break;
+      ref_mv = v; ref_t = now;
+    } else if (ref_mv == 100000) ref_mv = v;
+    InputCmdType peek;
+    if (now - t0 >= max_ms || xQueuePeek(q_input_cmd, &peek, 0) == pdTRUE) break;
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+  if (ok) vTaskDelay(pdMS_TO_TICKS(5 + min((uint32_t)1000, (millis() - t0) / 2)));  // xả sâu thêm
+  que_do_set_all_hiz();
+  return ok;
+}
+
+// Chờ Que 1 đạt target_mv. 1 = đạt, 0 = quá giờ, -1 = người dùng bấm nút.
+static int cap_wait_mv(int target_mv, int64_t t0, int64_t timeout_us, int64_t &t_hit, int &mv) {
+  for (;;) {
+    mv = analogReadMilliVolts(PIN_QUE1_ADC);
+    t_hit = esp_timer_get_time();
+    if (mv >= target_mv) return 1;
+    if (t_hit - t0 > timeout_us) return 0;
+    InputCmdType peek;
+    if (xQueuePeek(q_input_cmd, &peek, 0) == pdTRUE) return -1;
+    if (t_hit - t0 > 60000) vTaskDelay(pdMS_TO_TICKS(1));
+  }
+}
+
+// Đo tụ điện, tự chọn dải: 470k digital (< ~15nF) -> 470k ADC (< ~300nF) -> 22k (< ~30uF) -> 330R (< ~7000uF)
+// Trả về: > 0 điện dung (F); 0 = hở; -1 = quá dải; -2 = tụ rò; -3 = không xả được tụ
 float measure_capacitance_que1_que2() {
-  discharge_que1_que2_safe(250);
+  if (!cap_discharge_full(15000)) {
+    InputCmdType peek;
+    return (xQueuePeek(q_input_cmd, &peek, 0) == pdTRUE) ? 0.0f : -3.0f;
+  }
 
   // 1. Nạp qua 470kΩ, giữ Que Đo 2 xuống GND qua 330R
   pinMode(PIN_RLOW_QUE2, OUTPUT); digitalWrite(PIN_RLOW_QUE2, LOW);
@@ -1603,73 +1657,66 @@ float measure_capacitance_que1_que2() {
     return (c_med > C_OPEN_THRESH_F) ? c_med : 0.0f;
   }
 
-  // Pha vừa (10ms .. 700ms): Đọc ADC 63.2% (2085mV) cho tụ trung bình (10nF .. 1uF)
-  bool is_large = false;
+  // Dải vừa (~15nF .. ~300nF): tiếp tục nạp qua 470k tới 63.2% (2085mV)
   int mv_now = 0;
-  while ((mv_now = analogReadMilliVolts(PIN_QUE1_ADC)) < 2085) {
-    int64_t elapsed = esp_timer_get_time() - t_start;
-    if (elapsed > 700000) { is_large = true; break; }   // tụ 105 (1uF) nằm trọn trong dải vừa
-    InputCmdType peek_cmd;
-    if (xQueuePeek(q_input_cmd, &peek_cmd, 0) == pdTRUE) {
-      pinMode(PIN_R470K_QUE1, INPUT);
-      discharge_que1_que2_safe(200);
-      return 0.0f;
-    }
-    if (elapsed < 60000) delayMicroseconds(150);
-    else                 vTaskDelay(pdMS_TO_TICKS(1));
-  }
-  t_end = esp_timer_get_time();
+  int r = cap_wait_mv(2085, t_start, 150000, t_end, mv_now);
   pinMode(PIN_R470K_QUE1, INPUT);
-
-  if (!is_large) {
+  if (r < 0) { discharge_que1_que2_safe(200); return 0.0f; }
+  if (r == 1) {
     discharge_que1_que2_safe(300);
-    float dt = (float)(t_end - t_start) / 1000000.0f;
-    float c_raw = dt / R_HIGH_REF;
+    float c_raw = (float)(t_end - t_start) / 1000000.0f / R_HIGH_REF;
     g_last_raw_c   = c_raw;
     g_last_c_range = 1;
     return c_raw * calib.c_gain_mid;
   }
 
-  // 2. Tụ lớn (> 1uF .. mF): Nạp nhanh qua 330R + trở bảo vệ
-  // Nếu hở mạch: 330R kéo lên > 2085mV trong < 300us -> trả về 0 ngay (không lag!)
-  // Nếu ngắn mạch: 20ms vẫn < 100mV -> trả về 0 ngay!
-  discharge_que1_que2_safe(500);
-  pinMode(PIN_RLOW_QUE2, OUTPUT); digitalWrite(PIN_RLOW_QUE2, LOW);
-  t_start = esp_timer_get_time();
-  pinMode(PIN_RLOW_QUE1, OUTPUT); digitalWrite(PIN_RLOW_QUE1, HIGH);
+  // Dải 22k (~300nF .. ~30uF) và dải 330R (> 30uF): đo thời gian GIỮA 2 NGƯỠNG
+  // -> không phụ thuộc sụt áp ban đầu trên trở 330R phía Que 2 và ESR của tụ.
+  for (uint8_t rng = 0; rng < 2; rng++) {
+    const bool big = (rng == 1);
+    if (!cap_discharge_full(15000)) {
+      InputCmdType peek;
+      return (xQueuePeek(q_input_cmd, &peek, 0) == pdTRUE) ? 0.0f : -3.0f;
+    }
+    const uint8_t pin_drv = big ? PIN_RLOW_QUE1 : PIN_RMID_QUE1;
+    const int va = big ? 1900 : 600;
+    const int vb = big ? 2700 : 2085;
+    const int64_t tmo = big ? 6000000LL : 700000LL;
+    const float r_tot = (big ? R_LOW_REF : R_MID_REF) + R_LOW_REF + 2.0f * calib.r_rds_on + calib.r_probe_series;
 
-  while ((mv_now = analogReadMilliVolts(PIN_QUE1_ADC)) < 2085) {
-    int64_t elapsed = esp_timer_get_time() - t_start;
-    if (elapsed > 25000 && mv_now < 80) {
-      pinMode(PIN_RLOW_QUE1, INPUT);
-      que_do_set_all_hiz();
-      return 0.0f;
+    pinMode(PIN_RLOW_QUE2, OUTPUT); digitalWrite(PIN_RLOW_QUE2, LOW);
+    pinMode(PIN_QUE1_ADC, INPUT);
+    t_start = esp_timer_get_time();
+    pinMode(pin_drv, OUTPUT); digitalWrite(pin_drv, HIGH);
+
+    int64_t ta = 0, tb = 0;
+    int mv_prev = 0;                                 // áp tại mốc 2/3 thời gian chờ, để phân biệt rò / quá dải
+    r = cap_wait_mv(va, t_start, tmo * 2 / 3, ta, mv_now);
+    mv_prev = mv_now;
+    if (r == 0) r = cap_wait_mv(va, t_start, tmo, ta, mv_now);
+    if (r == 1) {
+      r = cap_wait_mv(vb, t_start, tmo * 2 / 3, tb, mv_now);
+      mv_prev = mv_now;
+      if (r == 0) r = cap_wait_mv(vb, t_start, tmo, tb, mv_now);
     }
-    if (elapsed > 2500000) {
-      pinMode(PIN_RLOW_QUE1, INPUT);
-      discharge_que1_que2_safe(800);
-      return -1.0f; // Timeout 2.5s -> OL
+    pinMode(pin_drv, INPUT);
+
+    if (r < 0) { discharge_que1_que2_safe(400); return 0.0f; }
+    if (r == 1) {
+      float dt = (float)(tb - ta) / 1000000.0f;
+      cap_discharge_full(8000);
+      if (dt < 0.0003f) return 0.0f;                 // không tăng theo hằng số thời gian -> không phải tụ
+      float c_raw = dt / (r_tot * logf((3300.0f - va) / (3300.0f - vb)));
+      g_last_raw_c   = c_raw;
+      g_last_c_range = big ? 2 : 3;
+      return c_raw * (big ? calib.c_gain_large : calib.c_gain_22k);
     }
-    InputCmdType peek_cmd;
-    if (xQueuePeek(q_input_cmd, &peek_cmd, 0) == pdTRUE) {
-      pinMode(PIN_RLOW_QUE1, INPUT);
-      discharge_que1_que2_safe(400);
-      return 0.0f;
+    if (big) {                                       // hết 6s vẫn chưa tới ngưỡng
+      cap_discharge_full(8000);
+      return ((mv_now - mv_prev) < 15) ? -2.0f : -1.0f;  // áp đứng yên = rò; còn tăng = quá dải
     }
-    vTaskDelay(pdMS_TO_TICKS(1));
   }
-  t_end = esp_timer_get_time();
-  pinMode(PIN_RLOW_QUE1, INPUT);
-  discharge_que1_que2_safe(600);
-
-  float dt = (float)(t_end - t_start) / 1000000.0f;
-  // Nếu nạp qua 330R mất < 400us -> do điện dung ký sinh dây/hở mạch, không phải tụ >1uF
-  if (dt < 0.0004f) return 0.0f;
-  float r_eff = R_LOW_REF + calib.r_rds_on + calib.r_probe_series;
-  float c_raw = dt / r_eff;
-  g_last_raw_c   = c_raw;
-  g_last_c_range = 2;
-  return c_raw * calib.c_gain_large;
+  return 0.0f;
 }
 
 // Mạch L không dao động: kiểm tra nhanh DC giữa 2 que để phân biệt NGẮN MẠCH và HỞ.
@@ -2512,6 +2559,7 @@ bool calib_apply_reference() {
       float ref_f = g_calib_ref_val * 1.0e-9f;
       if (g_calib_c_range == 0)      calib.c_gain_small = constrain((ref_f + calib.c_par_rc) / g_calib_raw_val, 0.20f, 5.0f);
       else if (g_calib_c_range == 1) calib.c_gain_mid   = constrain(ref_f / g_calib_raw_val, 0.20f, 5.0f);
+      else if (g_calib_c_range == 3) calib.c_gain_22k   = constrain(ref_f / g_calib_raw_val, 0.20f, 5.0f);
       else                           calib.c_gain_large = constrain(ref_f / g_calib_raw_val, 0.20f, 5.0f);
       return true;
     }
@@ -2590,6 +2638,83 @@ struct StableFilter {
   }
 };
 
+// Nạp qua 330R trong 300ms: chênh áp giữa 2 que còn tăng = tụ lớn, đứng yên = ngắn mạch
+static bool cap_still_charging() {
+  discharge_que1_que2_safe(60);
+  pinMode(PIN_RLOW_QUE1, OUTPUT); digitalWrite(PIN_RLOW_QUE1, HIGH);
+  pinMode(PIN_RLOW_QUE2, OUTPUT); digitalWrite(PIN_RLOW_QUE2, LOW);
+  delay(5);
+  int d1 = read_internal_adc_filtered(PIN_QUE1_ADC, 16) - read_internal_adc_filtered(PIN_QUE2_ADC, 16);
+  vTaskDelay(pdMS_TO_TICKS(300));
+  int d2 = read_internal_adc_filtered(PIN_QUE1_ADC, 16) - read_internal_adc_filtered(PIN_QUE2_ADC, 16);
+  que_do_set_all_hiz();
+  return (d2 - d1) > 25;
+}
+
+// ============================================================================
+// v6.6: CẬP NHẬT FIRMWARE QUA WI-FI (OTA). Thiết bị tự phát Wi-Fi, mở http://192.168.4.1 và chọn tệp .ino.bin
+// ============================================================================
+#define OTA_SSID        "VOM-OTA"
+#define OTA_IDLE_MS     600000UL      // 10 phút không làm gì -> khởi động lại
+static char          g_ota_pass[9] = "";
+static volatile int  g_ota_state = 0;        // 0 chờ, 1 đang nạp, 2 xong, 3 lỗi
+static volatile uint32_t g_ota_bytes = 0;
+static WebServer     g_ota_srv(80);
+
+static const char OTA_PAGE[] PROGMEM =
+  "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+  "<title>VOM OTA</title><body style='font-family:sans-serif;margin:24px'><h2>VOM - nạp firmware</h2>"
+  "<p>Chọn tệp <b>.ino.bin</b> (không chọn merged / bootloader / partitions).</p>"
+  "<form method=POST action=/update enctype=multipart/form-data>"
+  "<input type=file name=fw accept=.bin required> <button>Nạp</button>"
+  "<p><label><input type=checkbox name=erase value=1> Xóa toàn bộ cài đặt và số hiệu chuẩn sau khi nạp</label></p></form>"
+  "<p>Không tắt nguồn trong khi đang nạp.</p>";
+
+static void ota_run() {                      // chạy trong Task_Measure, chỉ thoát bằng khởi động lại
+  g_ota_state = 0; g_ota_bytes = 0;
+  snprintf(g_ota_pass, sizeof(g_ota_pass), "%08lu", (unsigned long)(esp_random() % 100000000UL));
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(OTA_SSID, g_ota_pass);
+  g_current_ui_mode = UI_OTA;
+
+  static uint32_t last_ms;
+  last_ms = millis();
+  g_ota_srv.on("/", HTTP_GET, []() { g_ota_srv.send_P(200, "text/html", OTA_PAGE); });
+  g_ota_srv.on("/update", HTTP_POST,
+    []() {
+      bool ok = (g_ota_state == 2);
+      g_ota_srv.send(200, "text/plain; charset=utf-8", ok ? "OK. Thiet bi dang khoi dong lai." : "LOI. Firmware cu van giu nguyen.");
+      if (ok) {
+        if (g_ota_srv.hasArg("erase")) { nvs_flash_deinit(); nvs_flash_erase(); }   // chỉ xoá khi firmware mới đã ghi xong
+        delay(1500); ESP.restart();
+      }
+    },
+    []() {
+      HTTPUpload &up = g_ota_srv.upload();
+      last_ms = millis();
+      if (up.status == UPLOAD_FILE_START) {
+        g_ota_bytes = 0;
+        g_ota_state = Update.begin(UPDATE_SIZE_UNKNOWN) ? 1 : 3;
+      } else if (up.status == UPLOAD_FILE_WRITE) {
+        if (g_ota_state == 1 && Update.write(up.buf, up.currentSize) != up.currentSize) g_ota_state = 3;
+        g_ota_bytes = up.totalSize + up.currentSize;
+      } else if (up.status == UPLOAD_FILE_END) {
+        if (g_ota_state == 1) g_ota_state = Update.end(true) ? 2 : 3;
+      } else if (up.status == UPLOAD_FILE_ABORTED) {
+        Update.abort(); g_ota_state = 3;
+      }
+    });
+  g_ota_srv.begin();
+
+  for (;;) {
+    g_ota_srv.handleClient();
+    InputCmdType c;
+    if (xQueueReceive(q_input_cmd, &c, 0) == pdTRUE && c != CMD_JOG_UP && c != CMD_JOG_DOWN) ESP.restart();
+    if (millis() - last_ms > OTA_IDLE_MS) ESP.restart();
+    vTaskDelay(pdMS_TO_TICKS(2));
+  }
+}
+
 void Task_Measure(void *pvParameters) {
   MeasureResult res;
   memset(&res, 0, sizeof(MeasureResult));
@@ -2648,6 +2773,7 @@ void Task_Measure(void *pvParameters) {
       }
 
       if (g_current_ui_mode == UI_SYSTEM_MENU) {
+        if (cmd != CMD_BTN_SHORT) g_wipe_armed_ms = 0;   // gạt đi hoặc thoát = huỷ xoá
         if (cmd == CMD_JOG_UP) {
           g_sys_menu_idx = (g_sys_menu_idx + SYS_MENU_N - 1) % SYS_MENU_N;
         } else if (cmd == CMD_JOG_DOWN) {
@@ -2687,6 +2813,23 @@ void Task_Measure(void *pvParameters) {
           } else if (g_sys_menu_idx == 8) {
             g_serial_log_enabled = !g_serial_log_enabled;
           } else if (g_sys_menu_idx == 9) {
+            stop_scope_stream();
+            cal_pwm_set(false);
+            buzzer_continuity_set(false);
+            que_do_set_all_hiz();
+            relay_set_mode(STATE_VOLTMETER);   // nhả cả 2 relay
+            ota_run();
+          } else if (g_sys_menu_idx == 10) {
+            if (g_wipe_armed_ms != 0 && millis() - g_wipe_armed_ms < 4000) {
+              que_do_set_all_hiz();
+              relay_set_mode(STATE_VOLTMETER);
+              nvs_flash_deinit();
+              nvs_flash_erase();              // xoá mọi cài đặt + hiệu chuẩn -> mặc định
+              delay(200);
+              ESP.restart();
+            }
+            g_wipe_armed_ms = millis();
+          } else if (g_sys_menu_idx == 11) {
             perform_deep_sleep_shutdown(res);
           } else {
             g_current_ui_mode = UI_MEASURING;
@@ -3368,7 +3511,13 @@ void Task_Measure(void *pvParameters) {
           }
           if (!done) {
             if (fwd_ok && rev_ok) {
-              hint = ((r_fwd_lo + r_rev_lo) < 80.0f) ? "SHORT" : "RES";
+              if ((r_fwd_lo + r_rev_lo) < 80.0f) {
+                if (!cap_still_charging()) hint = "SHORT";   // tụ rất lớn lúc đầu giống ngắn mạch
+              } else {
+                float rfm, rrm; bool capm = false;
+                if ((r_fwd_lo + r_rev_lo) > 5000.0f) measure_res_single_range(1, rfm, rrm, capm);
+                if (!capm) hint = "RES";
+              }
             } else {
               // Phân biệt điện trở lớn với tụ: dải 22k / 470k dẫn đều 2 chiều và không đổi theo thời gian => điện trở
               float rf = 9999999.0f, rr = 9999999.0f; bool cap_hi = false;
@@ -3399,7 +3548,8 @@ void Task_Measure(void *pvParameters) {
             if (rlcd_open_streak >= 2 || res.comp_type == MeasureResult::COMP_NONE) {
               flt_cap.reset(); flt_diode.reset();
               res.comp_type = MeasureResult::COMP_NONE;
-              strcpy(res.info_detail, hint ? hint : ((c_val < 0.0f) ? "OL" : "OPEN"));
+              const char *why = (c_val <= -2.5f) ? "DISCH" : (c_val <= -1.5f) ? "LEAK" : (c_val < 0.0f) ? "OL" : "OPEN";
+            strcpy(res.info_detail, hint ? hint : why);
             }
           }
         }
@@ -4443,6 +4593,34 @@ void Task_Display(void *pvParameters) {
       continue;
     }
 
+    if (g_current_ui_mode == UI_OTA) {
+      ui_menu_colors();
+      ui_menu_bg(cv, 0, 240);
+      cv->setFont(NULL);
+      auto line = [&](int y, uint8_t sz, const char *t) {
+        cv->setTextSize(sz); cv->setTextColor(g_mc.text);
+        cv->setCursor(120 - (int)strlen(t) * 3 * sz, y); cv->print(t);
+      };
+      line(34, 2, TR("CAP NHAT WIFI", "WIFI UPDATE"));
+      line(68, 1, TR("Ket noi Wi-Fi:", "Join Wi-Fi:"));
+      line(82, 2, OTA_SSID);
+      line(108, 1, TR("Mat khau:", "Password:"));
+      line(122, 2, g_ota_pass);
+      line(148, 1, TR("Mo trinh duyet:", "Open browser:"));
+      line(162, 2, "192.168.4.1");
+      char st[32];
+      if (g_ota_state == 1)      snprintf(st, sizeof(st), TR("Dang nap %lu KB", "Writing %lu KB"), (unsigned long)(g_ota_bytes / 1024));
+      else if (g_ota_state == 2) snprintf(st, sizeof(st), "%s", TR("XONG - khoi dong lai", "DONE - rebooting"));
+      else if (g_ota_state == 3) snprintf(st, sizeof(st), "%s", TR("LOI - thu lai", "ERROR - retry"));
+      else                       snprintf(st, sizeof(st), "%s", TR("Dang cho tep...", "Waiting file..."));
+      line(188, 1, st);
+      line(206, 1, TR("Nhan Jog: thoat", "Press Jog: exit"));
+      cv->setTextSize(1);
+      tft_push_canvas(cv);
+      vTaskDelay(pdMS_TO_TICKS(100));
+      continue;
+    }
+
     if (g_current_ui_mode == UI_SYSTEM_MENU) {
       ui_menu_colors();
       UiListItem it[SYS_MENU_N] = {
@@ -4455,6 +4633,8 @@ void Task_Display(void *pvParameters) {
         { TR("Tu tat", "Auto sleep"),        "", CLR_SKY },
         { TR("Ngon ngu", "Language"),        "", CLR_PURPLE },
         { "Serial",                          "", CLR_LIME },
+        { TR("Cap nhat WiFi", "WiFi update"), "", CLR_CYAN },
+        { TR("Xoa sach", "Factory reset"),   "", CLR_RED },
         { TR("Tat nguon", "Power off"),      "", CLR_RED },
         { TR("Thoat", "Back"),               "", CLR_MUTED }
       };
@@ -4465,6 +4645,8 @@ void Task_Display(void *pvParameters) {
       else                              snprintf(it[6].value, sizeof(it[6].value), "%u s", g_settings.auto_off_sec);
       snprintf(it[7].value, sizeof(it[7].value), "%s", TR("Tieng Viet", "English"));
       snprintf(it[8].value, sizeof(it[8].value), "%s", g_serial_log_enabled ? TR("Bat", "On") : TR("Tat", "Off"));
+      if (g_wipe_armed_ms != 0 && millis() - g_wipe_armed_ms < 4000)
+        snprintf(it[10].value, sizeof(it[10].value), "%s", TR("Nhan lai!", "Again!"));
       ui_draw_list(cv, 10, TR("CAI DAT", "SETTINGS"), it, SYS_MENU_N, g_sys_menu_idx,
                    TR("1x:Chon  2x:Ra", "1x:OK  2x:Back"), false, nullptr, 0);
       tft_push_canvas(cv);
@@ -4885,6 +5067,8 @@ void Task_Display(void *pvParameters) {
           else if (strcmp(res.info_detail, "DIODE") == 0) { big_txt = "DIODE";                            big_col = CLR_PINK;  sub_lbl = is_en ? "USE CAP-DIODE MODE" : "SANG MODE TU-DIODE"; }
           else if (strcmp(res.info_detail, "RES") == 0)   { big_txt = is_en ? "RESISTOR" : "DIEN TRO";    big_col = CLR_GOLD;  sub_lbl = is_en ? "USE RESISTANCE MODE" : "SANG MODE DIEN TRO"; }
           else if (strcmp(res.info_detail, "SHORT") == 0) { big_txt = is_en ? "SHORT" : "NGAN MACH";      big_col = CLR_RED;   sub_lbl = is_en ? "CHECK PROBES" : "KIEM TRA QUE DO"; }
+          else if (strcmp(res.info_detail, "LEAK") == 0)  { big_txt = is_en ? "LEAKY" : "TU RO";           big_col = CLR_RED;   sub_lbl = is_en ? "CAP LEAKAGE" : "TU BI RO DIEN"; }
+          else if (strcmp(res.info_detail, "DISCH") == 0) { big_txt = is_en ? "CHARGED" : "CON DIEN";      big_col = CLR_AMBER; sub_lbl = is_en ? "DISCHARGE FIRST" : "HAY XA TU TRUOC"; }
           else if (strcmp(res.info_detail, "OL") == 0)    { big_txt = "OL";                                big_col = CLR_AMBER; sub_lbl = is_en ? "OVER RANGE" : "QUA DAI DO"; }
         }
 
@@ -5306,6 +5490,7 @@ void process_serial_cli() {
     if (real_c > 50.0e-12f && g_last_raw_c > 0.0f) {
       if (g_last_c_range == 0)      calib.c_gain_small = (real_c + calib.c_par_rc) / g_last_raw_c;
       else if (g_last_c_range == 1) calib.c_gain_mid   = real_c / g_last_raw_c;
+      else if (g_last_c_range == 3) calib.c_gain_22k   = real_c / g_last_raw_c;
       else                          calib.c_gain_large = real_c / g_last_raw_c;
       calib_save_nvs();
       Serial.println("OK: C_GAIN_SAVED");
